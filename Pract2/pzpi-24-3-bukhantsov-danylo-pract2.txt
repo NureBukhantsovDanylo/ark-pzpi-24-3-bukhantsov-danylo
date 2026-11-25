@@ -1,0 +1,265 @@
+﻿     МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ
+     
+     ХАРКІВСЬКИЙ НАЦІОНАЛЬНИЙ
+     УНІВЕРСИТЕТ РАДІОЕЛЕКТРОНІКИ
+     
+     Кафедра «Програмна інженерія»
+     
+     
+     
+     
+     ЗВІТ
+     до практичного завдання № 2
+     з дисципліни «Аналіз та рефакторинґ коду»
+на тему: «Методи рефакторингу коду програмного забезпечення на прикладі TypeScript»
+     
+     
+     
+     
+     Виконав
+     ст. гр. ПЗПІ-24-3
+     Буханцов Данило Олександрович
+     
+     
+     Перевірив
+     ст. викладач катедри ПІ
+     Сокорчук Ігор Петрович
+     
+     
+     Харків 2026
+
+     1 ІСТОРІЯ ЗМІН
+№ДатаВерсія звітуОпис змін та виправлень130.10.20260.1Визначення теми та формування плану роботи з рефакторингу коду TypeScript.215.11.20260.2Опрацювання джерел, добір трьох прийомів і прикладів із проєкту AutoRepair.325.11.20261.0Оформлення результатів аналізу, висновків, списку джерел і додатка В з матеріалами презентації.     
+     2 ЗАВДАННЯ
+     Дослідити об’єднання умовних виразів, усунення керівного прапорця та об’єднання дубльованих фрагментів в умовних операторах TypeScript. Порівняти код до і після застосування цих прийомів на навчальних прикладах і фрагментах проєкту AutoRepair. Описати перевірку збереження поведінки та розглянути інструменти рефакторингу й аналізу коду TypeScript.
+      3 ОПИС ВИКОНАНОЇ РОБОТИ
+     Рефакторинг змінює внутрішню структуру програми, щоб полегшити її розуміння та модифікацію зі збереженням спостережуваної поведінки [1]. Порівняння вихідних і перероблених фрагментів показує, за яких умов результати збігаються.
+     Об’єднання умовних виразів (Consolidate Conditional Expression) зводить умови зі спільним наслідком до одного виразу [2]. Для вкладених перевірок застосовано &&, а для альтернативних умов зі спільною дією можна застосувати ||. В обох випадках потрібно зберегти порядок і умови обчислення предикатів. У навчальній функції hasDays дві вкладені перевірки замінено виразом. Обчислення правої частини відбувається лише тоді, коли значення визначене, а TypeScript звужує його тип до масиву [3]. Відсутній або порожній масив дає false, непорожній – true.
+     У файлі autorepair.service.ts цей прийом застосовано до фільтрів спеціалізацій і робочих днів СТО. Чотири явні if зведено до двох, по одному на фільтр. Для перевірки еквівалентності слід зіставити сформований SQL, порядок значень у params і нумерацію параметрів для кожного поєднання фільтрів. Правило complexity в ESLint також враховує логічні оператори [6].
+     Усунення керівного прапорця (Remove Control Flag) замінює змінну стану пошуку прямим виходом або операцією перевірки наявності збігу [2]. У функції перевірку активності виконано через some(). Якщо перший елемент задовольняє умову, метод завершується після однієї перевірки. У найгіршому випадку обидві реалізації мають складність O(n). Раннє завершення підходить, якщо решта ітерацій не має потрібних побічних дій. У другому виданні Фаулер описує відповідний прийом як Replace Control Flag with Break [1].
+     У файлі visits.service.ts метод some() замінив цикл із прапорцем isSameClientError. Якщо клієнт із заданими іменем та електронною поштою вже існує, збіг ідентифікаторів дає змогу повторно використати запис. Якщо ідентифікатора користувача немає або жоден запис йому не відповідає, код викидає ConflictException із тим самим повідомленням. Оператор == зберігає збіг для значень на кшталт 7 та '07'.
+     Об’єднання дубльованих фрагментів в умовних операторах (Consolidate Duplicate Conditional Fragments) зосереджує спільну дію в одній точці виконання [2]. У компоненті PrivateRoute.tsx три виклики setIsChecking(false) замінено одним у блоці finally. Стан перевірки скидається після успішного отримання коректних даних користувача, відмови або помилки запиту. Еквівалентність наведених версій передбачає, що операції інтерфейсу не викидають синхронних винятків. У другому виданні відповідний прийом узагальнено під назвою Slide Statements [1].
+     Рефакторинг виконують малими кроками. Спочатку тестами фіксують вихідну поведінку, потім застосовують один прийом і повторюють ті самі тести. Команда npx tsc --noEmit перевіряє типи без створення вихідних файлів [3]. Під час регресійної перевірки зіставляють значення й типи результатів, повідомлення винятків, порядок та аргументи викликів із побічними діями. Навчальні приклади й фрагменти AutoRepair наведено в додатку В.
+     У WebStorm та IntelliJ IDEA за наявності підтримки JavaScript і TypeScript доступні перейменування, виділення методу, вбудовування та зміна сигнатури [4]. VS Code пропонує перейменування і виділення методу або змінної [5], а Visual Studio підтримує перейменування [8]. Можливості Eclipse залежать від дій, які надає підключений сервер мов через Wild Web Developer [9]. ESLint обчислює цикломатичну складність і застосовує автоматичні виправлення підтримуваних правил [6]. SonarQube дає змогу відстежувати когнітивну складність, дублювання та технічний борг [7].
+      4 ВИСНОВКИ
+     У прикладах AutoRepair об’єднання умов скоротило кількість явних if у фільтрах із чотирьох до двох. Перевірка через some() усунула керівний прапорець пошуку дубліката клієнта й дала змогу завершувати пошук після першого збігу. Перенесення завершальної дії в finally залишило одне місце скидання стану замість трьох. У кожному фрагменті відповідне правило тепер зосереджено в одному виразі або блоці.
+     Збереження поведінки перевіряють тими самими регресійними тестами до і після кожної зміни. Правило трьох пропонує з’ясувати, чи мають фрагменти спільну причину для майбутніх змін, коли код повторюється втретє [1].
+     5 ВИКОРИСТАНІ ДЖЕРЕЛА
+1. Refactoring.Guru. Спрощення умовних виразів. URL: https://refactoring.guru/uk/refactoring/techniques/simplifying-conditional-expressions (дата звернення 24.11.2026).
+2. Fowler M. Refactoring: Improving the Design of Existing Code. 2nd ed. Addison-Wesley Professional, 2018. ISBN 978-0-13-475759-9. URL: https://www.informit.com/store/refactoring-improving-the-design-of-existing-code-9780134757599. Зміни у 2-му виданні. URL: https://martinfowler.com/articles/refactoring-2nd-changes.html (дата звернення 24.11.2026).
+3. Microsoft. The TypeScript Handbook. Narrowing. URL: https://www.typescriptlang.org/docs/handbook/2/narrowing.html. TSConfig Reference: noEmit. URL: https://www.typescriptlang.org/tsconfig/noEmit (дата звернення 24.11.2026).
+4. JetBrains. WebStorm Documentation. Code refactoring. URL: https://www.jetbrains.com/help/webstorm/refactoring-source-code.html (дата звернення 24.11.2026).
+5. Microsoft. Visual Studio Code Documentation. Refactoring TypeScript. URL: https://code.visualstudio.com/docs/typescript/typescript-refactoring (дата звернення 24.11.2026).
+6. ESLint. Rules Reference. complexity. URL: https://eslint.org/docs/latest/rules/complexity (дата звернення 24.11.2026).
+7. SonarSource. SonarQube Server Documentation. Understanding measures and metrics. URL: https://docs.sonarsource.com/sonarqube-server/2026.1/user-guide/code-metrics/metrics-definition (дата звернення 24.11.2026).
+8. Microsoft. Visual Studio Documentation. JavaScript IntelliSense. URL: https://learn.microsoft.com/en-us/visualstudio/ide/javascript-intellisense (дата звернення 24.11.2026).
+9. Eclipse Foundation. Eclipse Wild Web Developer. Supported features. URL: https://github.com/eclipse-wildwebdeveloper/wildwebdeveloper#supported-features (дата звернення 24.11.2026).
+     
+
+     ДОДАТОК А
+Відеозапис
+     Відеозапис презентації результатів лабораторної роботи: https://youtu.be/ZJwRvUN8ulU.
+     Хронологічний опис відеозапису:
+     00:00 – Вступ.
+     00:20 – Опис поняття рефакторингу
+     01:29 – Метод 1. Об’єднання умовних виразів
+     03:10 – Приклад до методу 1
+     04:15 – Метод 2. Усунення керівневого прапорця
+     05:40 – Приклад до методу 2
+     06:30 – Метод 3. Об’єднання дубльованих фрагментів в умовних операторах
+     07:30 – Приклад до методу 3
+     08:44 – Застосування у реальному коді
+     10:17 – План виконання рефакторингу
+     11:30 – Інструменти для рефакторингу
+     12:53 – Висновки
+     
+
+     ДОДАТОК Б
+GitHub репозиторій
+     Посилання на GitHub: https://github.com/NureBukhantsovDanylo/ark-pzpi-24-3-bukhantsov-danylo
+     
+
+     ДОДАТОК В
+Презентація
+
+Рисунок В.1 – Титульний слайд
+
+Рисунок В.2 – Що таке рефакторинг
+
+Рисунок В.3 – Об’єднання умовних виразів
+
+Рисунок В.4 – Перевірка наявності вибраних днів
+
+Рисунок В.5 – Усунення керівного прапорця
+
+Рисунок В.6 – Пошук активного користувача
+
+Рисунок В.7 – Об’єднання дубльованих фрагментів в умовних операторах
+
+Рисунок В.8 – Завершення перевірки користувача у PrivateRoute.tsx
+
+Рисунок В.9 – Фільтри пошуку СТО в AutoRepair
+
+Рисунок В.10 – Перевірка дубліката клієнта в AutoRepair
+
+Рисунок В.11 – Послідовність виконання рефакторингу
+
+Рисунок В.12 – Інструменти рефакторингу TypeScript
+
+Рисунок В.13 – Висновки
+
+Рисунок В.14 – Список використаних джерел
+
+
+     ДОДАТОК Г
+ПРОГРАМНИЙ КОД
+     Г.1 Перевірка наявності вибраних днів за допомогою вкладених умов
+ 1  function hasDays(days?: readonly number[]): boolean {
+ 2    if (days) {
+ 3      if (days.length > 0) {
+ 4        return true;
+ 5      }
+ 6    }
+ 7  
+ 8    return false;
+ 9  }
+     Г.2 Перевірка наявності вибраних днів за допомогою об’єднаної умови
+ 1  function hasDays(days?: readonly number[]): boolean {
+ 2    return days !== undefined && days.length > 0;
+ 3  }
+     Г.3 Пошук активного користувача в циклі з керівним прапорцем
+ 1  type User = { active: boolean };
+ 2  
+ 3  function hasActiveUser(users: readonly User[]): boolean {
+ 4    let found = false;
+ 5    for (const user of users) {
+ 6      if (user.active) {
+ 7        found = true;
+ 8      }
+ 9    }
+10  
+11    return found;
+12  }
+     Г.4 Пошук активного користувача за допомогою some()
+ 1  type User = { active: boolean };
+ 2  
+ 3  function hasActiveUser(users: readonly User[]): boolean {
+ 4    return users.some((user) => user.active);
+ 5  }
+     Г.5 Повторне скидання стану перевірки користувача в різних гілках
+ 1  const checkUser = async () => {
+ 2    try {
+ 3      const userData = await getUser();
+ 4      if (userData && userData.id && userData.login) {
+ 5        setShowLoginModal(false);
+ 6        setIsChecking(false);
+ 7      } else {
+ 8        navigate('/');
+ 9        setShowLoginModal(true);
+10        setIsChecking(false);
+11      }
+12    } catch (error) {
+13      navigate('/');
+14      setShowLoginModal(true);
+15      setIsChecking(false);
+16    }
+17  };
+     Г.6 Скидання стану перевірки користувача в блоці finally
+ 1  const checkUser = async () => {
+ 2    try {
+ 3      const userData = await getUser();
+ 4      if (userData && userData.id && userData.login) {
+ 5        setShowLoginModal(false);
+ 6      } else {
+ 7        navigate('/');
+ 8        setShowLoginModal(true);
+ 9      }
+10    } catch {
+11      navigate('/');
+12      setShowLoginModal(true);
+13    } finally {
+14      setIsChecking(false);
+15    }
+16  };
+     Г.7 Фільтрація СТО за спеціалізацією та робочими днями з вкладеними умовами
+ 1  if (specialization)
+ 2    if (specialization?.length > 0) {
+ 3      const placeholders = specialization.map(
+ 4        (_, i) => `$${params.length + i + 1}`);
+ 5      params.push(...specialization);
+ 6      where.push(`s.name IN (${placeholders.join(', ')})`);
+ 7    }
+ 8  
+ 9  let workingDaysJoin = '';
+10  if (workingDays)
+11    if (workingDays?.length > 0) {
+12      const workingDaysPlaceholders = workingDays.map(
+13        (_, i) => `$${params.length + i + 1}`);
+14      params.push(...workingDays);
+15      workingDaysJoin = `INNER JOIN (
+16      SELECT autorepair_id
+17      FROM Schedule_Workings
+18      WHERE day_of_week IN (${workingDaysPlaceholders.join(', ')})
+19      GROUP BY autorepair_id
+20      HAVING COUNT(DISTINCT day_of_week) = ${workingDays.length}
+21  ) filtered_sw ON a.autorepair_id = filtered_sw.autorepair_id`;
+22    }
+     Г.8 Фільтрація СТО за спеціалізацією та робочими днями з об’єднаними умовами
+ 1  if (specialization && specialization.length > 0) {
+ 2    const placeholders = specialization.map(
+ 3      (_, i) => `$${params.length + i + 1}`);
+ 4    params.push(...specialization);
+ 5    where.push(`s.name IN (${placeholders.join(', ')})`);
+ 6  }
+ 7  
+ 8  let workingDaysJoin = '';
+ 9  if (workingDays && workingDays.length > 0) {
+10    const workingDaysPlaceholders = workingDays.map(
+11      (_, i) => `$${params.length + i + 1}`);
+12    params.push(...workingDays);
+13    workingDaysJoin = `INNER JOIN (
+14      SELECT autorepair_id
+15      FROM Schedule_Workings
+16      WHERE day_of_week IN (${workingDaysPlaceholders.join(', ')})
+17      GROUP BY autorepair_id
+18      HAVING COUNT(DISTINCT day_of_week) = ${workingDays.length}
+19  ) filtered_sw ON a.autorepair_id = filtered_sw.autorepair_id`;
+20  }
+     Г.9 Перевірка дубліката клієнта в циклі з керівним прапорцем
+ 1  if (findByEmailName.rows.length > 0) {
+ 2    let isSameClientError = true;
+ 3    if (user?.id) {
+ 4      for (let i = 0; i < findByEmailName.rows.length; i++) {
+ 5        if (findByEmailName.rows[i].client_id == user.id) {
+ 6          isNecessaryCreateClient = false;
+ 7          isSameClientError = false;
+ 8        }
+ 9      }
+10    }
+11    if (isSameClientError)
+12      throw new ConflictException(
+13        `Client with email "${dto.client_email}" ` +
+14        `and name "${dto.client_name}" already exists`
+15      );
+16  }
+     Г.10 Перевірка дубліката клієнта за допомогою some()
+ 1  if (findByEmailName.rows.length > 0) {
+ 2    const userId = user?.id;
+ 3    if (
+ 4      !userId ||
+ 5      !findByEmailName.rows.some(
+ 6        (row) => row.client_id == userId
+ 7      )
+ 8    ) {
+ 9      throw new ConflictException(
+10        `Client with email "${dto.client_email}" ` +
+11        `and name "${dto.client_name}" already exists`
+12      );
+13    }
+14  
+15    isNecessaryCreateClient = false;
+16  }
+      
+     8
+     
+     
