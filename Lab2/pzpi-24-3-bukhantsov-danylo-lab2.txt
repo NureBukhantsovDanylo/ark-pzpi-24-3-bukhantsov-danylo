@@ -1,0 +1,722 @@
+﻿МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ
+
+ХАРКІВСЬКИЙ НАЦІОНАЛЬНИЙ
+УНІВЕРСИТЕТ РАДІОЕЛЕКТРОНІКИ
+
+Кафедра «Програмна інженерія»
+
+
+
+
+ЗВІТ
+до лабораторної роботи № 2
+з дисципліни «Аналіз та рефакторинґ коду»
+на тему: «Розробка бази даних для серверної частини програмної системи та прикладного програмного інтерфейсу (API)»
+
+
+
+Виконав
+ст. гр. ПЗПІ-24-3
+Буханцов Данило Олександрович
+
+
+Перевірив
+ст. викладач катедри ПІ
+Сокорчук Ігор Петрович
+
+
+
+Харків 2026
+1 ІСТОРІЯ ЗМІН
+№ДатаВерсія звітуОпис змін та виправлень107.12.20260.1Створено структуру звіту; описано завдання, архітектуру серверної частини, моделі системи та прецеденти використання; додано UML-діаграму прецедентів і ER-діаграму (додаток В).208.12.20260.2Описано структуру й нормалізацію бази даних PostgreSQL (табл. 3.1), механізми роботи з БД (табл. 3.2) та додано ключові фрагменти програмного коду (додаток Г).309.12.20260.3Доповнено звіт описом REST API (табл. 3.3), правилами контракту OpenAPI 3.0.1 та специфікацією основних ендпоінтів із прикладами запитів і відповідей (додаток Д).410.12.20261.0Додано результати автоматизованого й функціонального тестування (табл. 3.4), висновки, список використаних джерел, посилання на відеозапис (додаток А) та репозиторій GitHub (додаток Б); виконано фінальне оформлення звіту.
+2 ЗАВДАННЯ
+     Ознайомитися з процесом розробки серверної частини програмної системи, включаючи проектування бази даних (БД), розробку API для взаємодії з клієнтами, та перевірку (тестування) їхньої взаємодії. Оволодіти методами проектування діаграм UML та ER, розробки БД, програмної реалізації API, а також роботи з репозиторіями Git та створення технічної документації.
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+     У ході лабораторної роботи розроблено серверну частину програмної системи обліку та контролю готовності реабілітаційного обладнання (Rehabilitation Equipment API): спроєктовано та реалізовано реляційну базу даних PostgreSQL, створено шар доступу до даних на основі Spring Data JPA / Hibernate, а також розроблено прикладний програмний інтерфейс у стилі REST для взаємодії з клієнтами працівників і апаратними IoT-модулями.
+     Серверна частина забезпечує керування обліковими записами, ролями та сесіями працівників, облік одиниць обладнання, NFC-бейджів та IoT-модулів із темпоральними прив’язками, планування бронювань, регламентних оглядів і порогів заряду, ідемпотентний прийом апаратних подій і мобільної BLE-діагностики з детермінованим перерахунком рішень, обчислення інтервалів користування та оцінку готовності обладнання, а також фіксацію дефектів, життєвий цикл заявок на ремонт і незмінний аудит виправлень історії.
+     Відеозапис перевірки роботи серверної частини наведено в додатку А, посилання на репозиторій GitHub – у додатку Б, графічні матеріали (UML-діаграму прецедентів і ER-діаграму) – у додатку В, основні фрагменти програмного коду – у додатку Г, а ключову специфікацію REST API – у додатку Д.
+     3.1 Архітектура серверної частини
+     Серверну частину реалізовано як модульний моноліт на платформі Java 25 із використанням фреймворку Spring Boot 4.2.0 та СУБД PostgreSQL 17 (із розширенням btree_gist). Застосовано багаторівневу архітектуру з CQRS-подібним розділенням операцій запису й читання:
+     – рівень представлення містить командні контролери (*Controller), які приймають та валідують HTTP-запити змін, і контролери читання (*ReadController), що делегують вибірки уніфікованому сервісу читання;
+     – рівень сервісів інкапсулює транзакційну логіку, перевірку прав доступу, блокування, ідемпотентність, перерахунок історичних рішень (ReplayService) і формування аудиту;
+     – рівень доступу до даних поєднує ORM Spring Data JPA / Hibernate (працює у режимі spring.jpa.hibernate.ddl-auto: validate та open-in-view: false) для сутностей і командних змін для оптимізованих темпоральних запитів, проєкцій to_jsonb(r) і роботи зі службовими таблицями.
+     Функціональність поділено на п’ять предметних модулів та один спільний інфраструктурний модуль:
+     – access – облікові записи працівників, ролі, дозволи (RBAC), видача й ротація токенів сесій (SessionService), обмеження частоти спроб входу, ініціалізація першого адміністратора (BootstrapAdmin);
+     – inventory – одиниці реабілітаційного обладнання, NFC-бейджі та історія їх закріплення за працівниками, IoT-модулі, історія їх закріплення за обладнанням і ключі доступу пристроїв;
+     – scheduling – бронювання обладнання, регламентні технічні огляди, часові пороги мінімального заряду;
+     – events – прийом апаратних подій і мобільної BLE-діагностики (EventService), збереження вимірювань, оцінка політики видачі (HandoverPolicy), перерахунок рішень (ReplayService), інтервали користування та оцінка готовності;
+     – maintenance – реєстрація дефектів і ключів фотографій, ведення заявок на ремонт і їхніх ревізій (MaintenanceService), контрольовані адміністративні виправлення історії (CorrectionService);
+     – shared – наскрізні компоненти: менеджер блокувань (Locks), уніфіковане читання та пагінація (ReadService, Resource, PageResult), квитанції ідемпотентності (Receipts), оптимістичні передумови (Preconditions), глобальний обробник помилок у форматі RFC 9457 (Problems), кореляція запитів (RequestCorrelationFilter), базовий клас версіонування (Versioned) та конфігурація OpenAPI (OpenApiConfig).
+     Наскрізні механізми діють глобально для всього застосунку:
+     – сувора десеріалізація JSON (spring.jackson.deserialization.fail-on-unknown-properties: true) і декларативна валідація DTO (jakarta.validation) відхиляють запити з некоректними або невідомими полями;
+     – конвеєр безпеки (SecurityConfig) працює без стану (STATELESS) і підтримує два канали автентифікації: працівники передають непрозорий токен у заголовку Authorization: Bearer <token> (строк дії access-токена – 15 хв, refresh-токена – 30 днів із ротацією та відкликанням усієї сім’ї сесії в разі повторного використання вже ротованого токена), а IoT-модулі – секретний ключ у заголовку X-Device-Key;
+     – у базі даних не зберігаються відкриті секрети: паролі хешуються за допомогою PBKDF2 (DelegatingPasswordEncoder), а токени сесій і ключі пристроїв зберігаються виключно як двійкові SHA-256 дайджести (bytea);
+     – кожна відповідь містить заголовок кореляції X-Request-Id, а всі помилки формуються в стандартному форматі RFC 9457 (application/problem+json) зі стабільним полем code;
+     – спостережуваність і моніторинг забезпечено модулем Spring Boot Actuator та Micrometer (проби /actuator/health/liveness, /actuator/health/readiness із перевіркою БД, а також кастомні метрики rehab.ingestion.lag, rehab.replay.duration, rehab.event.rejections, rehab.database.conflicts).
+     Для коректної роботи з часом усі часові мітки зберігаються у стовпцях типу TIMESTAMPTZ (UTC) з узгодженою точністю до мікросекунд (Times.micro) та передаються в API у форматі ISO 8601, а назви довідникових ролей і дозволів зберігаються українською мовою (name_uk). У промисловому розгортанні передбачено розділення ролей БД: окремий власник міграцій (DB_MIGRATION_USER) виконує міграції Flyway, тоді як застосунок працює під обмеженою роллю (rehab_app) без прав на зміну схеми чи видалення записів журналу history_corrections.
+     3.2 Моделі системи та прецеденти використання
+     Основні сценарії взаємодії акторів із серверною частиною відображено на UML-діаграмі прецедентів (рис. 2.1, додаток В). У системі виділено три ролі працівників (реалізовані через гнучку матрицю RBAC із 10 базових дозволів) та одного зовнішнього актора-систему:
+     – Лікар (doctor) – автентифікується в системі, переглядає каталог обладнання, огляди, пороги заряду та готовність одиниць (inventory.read), створює, переносить і скасовує власні бронювання й переглядає власні інтервали користування (booking.manage), повідомляє про дефекти та реєструє ключі фотографій (maintenance.report);
+     – Майстер (technician) – додатково до прав лікаря має доступ до записів усіх працівників (records.all) і повної історії подій (history.read), планує, переносить та завершує регламентні огляди, створює заявки на ремонт, редагує чернетки й переводить погоджені заявки у стани виконання та закриття (maintenance.manage);
+     – Адміністратор закладу (facility_admin) – володіє повним набором із 10 дозволів, зокрема керує обліком обладнання, NFC-бейджів, IoT-модулів, прив’язок, ключів пристроїв і порогів заряду (inventory.manage), погоджує або відхиляє заявки на ремонт (repair.approve), керує працівниками, ролями, дозволами та метриками (access.manage), а також виконує аудійовані виправлення історичних даних (history.correct);
+     – IoT-модуль (зовнішня система) – автентифікується за ключем X-Device-Key і надсилає на сервер події видачі (checkout), повернення (return_to_stock), телеметрії заряду (telemetry) та спостереження (dock_arrival, dock_departure, charging_started, unauthorized_movement).
+     У предметній моделі виділено такі основні групи сутностей:
+     – доступ і безпека: обліковий запис працівника (StaffAccount), роль (Role), дозвіл (Permission), призначення ролей (StaffRole), права ролей (RolePermission), сесії автентифікації, токени та лічильники обмеження спроб;
+     – інвентар і прив’язки: одиниця обладнання (EquipmentItem), NFC-бейдж (NfcBadge), історична прив’язка бейджа (BadgeAssignment), IoT-модуль (IotModule), прив’язка модуля до обладнання (IotModuleAssignment), облікові ключі модуля (IotModuleCredential);
+     – планування: бронювання (Reservation), регламентний огляд (Inspection), поріг мінімального заряду (ChargeThreshold), історичні знімки планування та політики свіжості телеметрії;
+     – події та експлуатація: подія обладнання (EquipmentEvent), вимірювання телеметрії/діагностики (EventMeasurement), історичне рішення щодо події (EventDecision) і похідний інтервал користування (equipment_usage_intervals);
+     – обслуговування та аудит: повідомлення про дефект (DefectReport), фото дефекту (DefectPhoto), заявка на ремонт (RepairRequest), ревізія заявки (RepairChange), квитанції ідемпотентності та журнал виправлень історії.
+     Між сутностями реалізовано зв’язки «один до багатьох» (наприклад, обладнання – бронювання, обладнання – огляди, подія – рішення, заявка на ремонт – ревізії), «нуль або один до багатьох» (працівник – завершені огляди, прив’язка бейджа – події видачі/повернення), «один до одного» (equipment_events – event_measurements) та «багато до багатьох» (працівники – ролі через staff_roles, ролі – дозволи через role_permissions).
+     3.3 ER-модель даних
+     Концептуальну та фізичну структуру даних описано ER-діаграмою (рис. 2.2, додаток В. Схема містить 28 таблиць, 30 зовнішніх ключів, 3 перелічувані типи (ENUM) та 1 SQL-представлення (VIEW).
+     Ключові проєктні особливості ER-моделі:
+     – бінарні апаратні ідентифікатори: UID NFC-бейджів і NFC-міток обладнання, а також SHA-256 дайджести токенів і ключів зберігаються в типі bytea, що виключає неоднозначність регістру та економить пам’ять порівняно з текстовим представленням;
+     – клієнтські UUID для офлайн-надійності: таблиці equipment_events і defect_reports використовують uuid як первинний ключ, що дозволяє мобільному клієнту й IoT-модулю безпечно повторювати доставку після втрати зв’язку;
+     – темпоральні напіввідкриті інтервали [початок, кінець): періоди закріплення бейджів, IoT-модулів і бронювань моделюються через tstzrange(..., '[)'), що дозволяє суміжні прив’язки без прогалин і гарантує відсутність перетинів у часі;
+     – append-only історія замість перезапису станів: результати обробки подій (event_decisions), зміни тексту чи статусу ремонту (repair_changes), версії планування (scheduling_history) і виправлення історії (history_corrections) зберігаються як дописувані послідовності, завдяки чому стан обладнання відтворюється на будь-який момент у минулому.
+     3.4 Структура та нормалізація бази даних
+     Схему бази даних створюють і оновлюють дві послідовні міграції Flyway: V1__init.sql (21 доменна таблиця, 3 типи ENUM, 26 зовнішніх ключів, 4 обмеження EXCLUDE USING gist, 2 часткові унікальні індекси та представлення equipment_usage_intervals) і V2__workflow_support.sql (версіонування version для ETag, 7 службових таблиць, 4 додаткові зовнішні ключі, 3 тригери, індекси перерахунку та початкове наповнення 3 ролей, 10 дозволів і базової політики телеметрії на 24 години). Перелік усіх 28 таблиць наведено в табл. 3.1.
+Таблиця 3.1 – Таблиці бази даних PostgreSQL
+№ТаблицяПризначенняОсновні ключі та обмеження1staff_accountsОблікові записи працівниківPK id; UQ username; CHECK канонічного логіна2rolesДовідник ролейPK id; UQ code3permissionsДовідник прав доступуPK id; UQ code4staff_rolesПризначення ролей працівникамPK (staff_account_id, role_id); FK (CASCADE)5role_permissionsПрава, надані ролямPK (role_id, permission_id); FK (CASCADE)6auth_sessionsСім’ї сесій автентифікаціїPK id (uuid); FK staff_id → staff_accounts	Продовження таблиці 3.1
+7auth_tokensДайджести access/refresh-токенівPK access_digest; UQ refresh_digest; FK session_id8auth_rate_limitsЛіміти спроб входу за хвилинуPK bucket9nfc_badgesРеєстр NFC-бейджівPK uid (bytea); CHECK octet_length(uid) > 010badge_assignmentsІсторія закріплення бейджівPK id; FK; EXCLUDE USING gist по badge_uid11equipment_itemsОдиниці реабілітаційного обладнанняPK id; UQ inventory_number, nfc_tag_uid; CHECK інтервалу > 012charge_thresholdsІсторія порогів мінімального зарядуPK (equipment_item_id, effective_from); CHECK 0..10013iot_modulesЗареєстровані IoT-модуліPK id; UQ device_identifier (uuid)14iot_module_assignmentsІсторія прив’язок модулівPK id; FK; два EXCLUDE USING gist (по модулю й обладнанню)15iot_module_credentialsКлючі автентифікації модулівPK id; UQ key_digest; частковий UQ (1 активний ключ)16reservationsБронювання обладнанняPK id; FK; CHECK ends_at > starts_at; EXCLUDE USING gist17inspectionsРегламентні оглядиPK id; FK; CHECK пари завершення; частковий UQ (1 відкритий)18scheduling_historyJSONB-знімки версій плануванняPK (kind, record_id, version); наповнюється тригерами19checkout_policiesПолітика допустимого віку телеметріїPK effective_from; CHECK telemetry_max_age > 020equipment_eventsЖурнал подій обладнання та BLEPK id (uuid); FK; CHECK джерела й бейджа за типом21event_decisionsAppend-only рішення щодо подійPK (event_id, decision_no); CHECK причини відхилення; частковий UQ override22event_measurementsВимірювання телеметрії й BLE (1:1)PK, FK event_id; CHECK заряду 0..100 і заряджання на базі23defect_reportsПовідомлення про дефектиPK id (uuid); FK; CHECK непорожнього опису     Продовження таблиці 3.1
+24defect_photosКлючі фото дефектів у сховищіPK id; UQ object_key; FK defect_report_id25repair_requestsЗаявки на ремонт (початкова чернетка)PK id; FK defect_report_id; CHECK непорожньої чернетки26repair_changesAppend-only ревізії заявок на ремонтPK (repair_request_id, revision_no); CHECK зміни одного поля27ingestion_receiptsКвитанції ідемпотентності UUIDPK (kind, id); зберігає джерело, SHA-256 дайджест і прапорець deleted28history_correctionsНезмінний аудит виправлень історіїPK id; FK actor_id; тригер заборони UPDATE/DELETE/TRUNCATE
+     Критичні бізнес-інваріанти закріплено безпосередньо в PostgreSQL (фрагменти DDL наведено в лістингу Г.1 додатка Г):
+     – відсутність часових накладень: чотири обмеження EXCLUDE USING gist із tstzrange(..., '[)') забороняють перетин активних бронювань одного обладнання (reservations_no_active_overlap), перетин періодів одного бейджа (badge_assignments_no_overlap) та перетин прив’язок IoT-модулів як за модулем, так і за обладнанням;
+     – часткова унікальність: індекс inspections_one_pending_per_item допускає щонайбільше один незавершений огляд на одиницю, iot_module_credentials_one_active – щонайбільше один невідкликаний ключ на модуль, а event_decisions_one_override – щонайбільше одне адміністративне перевизначення на подію;
+     – перелічувані типи (ENUM): equipment_event_type (8 значень), event_outcome (accepted, rejected) та repair_status (draft, approved, rejected, in_repair, closed);
+     – захист історичних даних: для 22 доменних зовнішніх ключів встановлено правило ON DELETE RESTRICT (замість фізичного видалення застосовуються мітки retired_at, cancelled_at, deactivated_at, revoked_at), тоді як ON DELETE CASCADE використано лише для таблиць зв’язків RBAC (staff_roles, role_permissions);
+     – тригери та представлення: тригери reservation_history і inspection_history автоматично фіксують кожну версію бронювань і оглядів у scheduling_history; тригер correction_history_immutable блокує будь-які спроби змінити, видалити або очистити history_corrections (SQLSTATE 55000); представлення equipment_usage_intervals за допомогою LATERAL і віконної функції LEAD(...) OVER (...) динамічно формує інтервали «видача – повернення».
+     Доменну схему бази даних зведено до третьої нормальної форми (3NF):
+     – 1NF: усі атрибути доменних таблиць атомарні, повторювані групи винесено в окремі таблиці (staff_roles, role_permissions, defect_photos, event_decisions, repair_changes), кожна таблиця має первинний ключ;
+     – 2NF: у таблицях зі складеними ключами неключові атрибути залежать від усього первинного ключа (наприклад, minimum_percent у charge_thresholds визначається парою (equipment_item_id, effective_from), а outcome та rejection_code в event_decisions – парою (event_id, decision_no));
+     – 3NF: транзитивні залежності усунуто – зокрема, у таблицях equipment_events і repair_requests відсутні надлишкові стовпці поточного статусу чи результату (вони виводяться з останнього запису event_decisions і repair_changes), а власник видачі визначається через посилання badge_assignment_id, а не дублюється окремим ідентифікатором працівника.
+     Свідомим архітектурним рішенням для темпорального аудиту є зберігання знімків JSONB у службових таблицях scheduling_history.facts та history_corrections.before_value / after_value, а також лічильників decision_sequence і revision_sequence для безпечної генерації порядкових номерів ревізій під конкурентним навантаженням.
+3.5 Функції роботи з базою даних
+     Шар доступу до даних поєднує об’єктно-реляційне відображення Spring Data JPA / Hibernate та параметризовані SQL-запити. Доменні сутності успадковують абстрактний суперклас Versioned з анотацією @Version для оптимістичного блокування, використовують AuditingEntityListener для автоматичного заповнення часових міток і @JdbcTypeCode(SqlTypes.NAMED_ENUM) для прямого відображення ENUM-типів PostgreSQL (лістинг Г.2 у додатку Г). Зведення основних операцій роботи з БД наведено в табл. 3.2.
+     Таблиця 3.2 – Основні операції роботи з базою даних за сутностями
+СутністьCreateReadUpdateDeleteПрацівникPOST /api/v1/staff-accountsGET /api/v1/staff-accounts, .../{id}PATCH .../{id}, PUT .../passwordDELETE .../{id} (м’яка деактивація + відкликання сесій)Роль / дозвілPOST /api/v1/roles, /permissionsGET /api/v1/roles, /permissionsPUT .../{id}, PUT .../permissions/{pId}DELETE .../{id} (після зняття зв’язків)ОбладнанняPOST /api/v1/equipment-items (+ первинний огляд)GET /api/v1/equipment-items, .../{id}, .../readinessPATCH .../{id}DELETE .../{id} (retired_at + replay)Бейдж / IoT-модуль та прив’язкиPOST /badges, /iot-modules, /*-assignments, .../credentialsGET списків і деталей (із фільтром at)PATCH /*-assignments/{id} (unassignedAt + rebind)DELETE (retired_at / revoked_at)БронюванняPOST /api/v1/reservationsGET /api/v1/reservations, .../{id}PUT /api/v1/reservations/{id} (з If-Match)DELETE .../{id} (cancelled_at з If-Match)Огляд / поріг зарядуPOST /inspections, .../charge-thresholdsGET /inspections, .../charge-thresholdsPATCH /inspections/{id}, PUT .../completionЧерез POST /api/v1/admin/corrections (з аудитом)	Продовження таблиці 3.2
+Подія пристроюPUT /api/v1/equipment-events/{eventId}GET /equipment-events, .../decisions, .../measurement, /usage-intervalsПерерахунок дописує рішення в event_decisionsЧерез POST /api/v1/admin/corrections (позначає deleted у квитанції)Дефект / заявка на ремонтPUT /defect-reports/{id}, POST .../photos, POST /repair-requestsGET /defect-reports, /repair-requests, .../changesPATCH /defect-reports/{id}, POST /repair-requests/{id}/changesЧерез POST /api/v1/admin/corrections
+     Для гарантування узгодженості під паралельним навантаженням реалізовано такі механізми:
+     – поєднання песимістичних і оптимістичних блокувань: перед зміною запису сервіси захоплюють блокування батьківського запису (SELECT id FROM equipment_items WHERE id=? FOR UPDATE у класі Locks) і змінюваного рядка (LockModeType.PESSIMISTIC_WRITE), після чого перевіряють збіг версії If-Match з @Version (Preconditions.match). Фрагмент транзакційної зміни бронювання наведено нижче, а повний контекст – у лістингу Г.3 додатка Г:
+ 1  locks.topology(false);
+ 2  var r = locks.require(Reservation.class, id);
+ 3  locks.item(r.getEquipmentItem().getId());
+ 4  em.refresh(r, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+ 5  actor.own(r.getStaffAccount().getId());
+ 6  Preconditions.match(tag, r.getVersion());
+ 7  // оновлення інтервалу або скасування, негайний flush() для перевірки GiST-обмеження
+ 8  em.flush();
+ 9  replay.replay(r.getEquipmentItem().getId(), now);
+     – транзакційний топологічний замок (pg_advisory_xact_lock): звичайні операції та прийом подій беруть розділюваний замок (pg_advisory_xact_lock_shared), тоді як редагування часових прив’язок, деактивації та виправлення історії беруть ексклюзивний замок (pg_advisory_xact_lock), що повністю виключає стани гонки між прийомом подій і перерахунком;
+     – консистентні читання: метод ReadService.list() виконується у транзакції readOnly = true, isolation = Isolation.REPEATABLE_READ, тож запит SELECT count(*) і посторінкова вибірка SELECT to_jsonb(r)::text ... LIMIT :limit OFFSET :offset працюють з одним узгодженим знімком даних;
+     – ідемпотентність подань: клас Receipts резервує пару (kind, id) у таблиці ingestion_receipts за допомогою INSERT ... ON CONFLICT DO NOTHING із SHA-256 дайджестом тіла запиту. Повторне надсилання ідентичного запиту повертає вже збережений ресурс (200 OK), зміненого тіла з тим самим UUID – 409 identifier_reused, а спроба повторно створити адміністративно видалений запис – 410 deleted_submission;
+     – детермінований перерахунок рішень (ReplayService): під час надходження запізнілої телеметрії, зміни порога заряду, огляду або прив’язок ReplayService читає потік подій обладнання у строгому порядку (occurred_at, received_at, id), відновлює історичні факти з scheduling_history, charge_thresholds і checkout_policies через DISTINCT ON (ReadinessFactsRepository) та за зміни результату дописує нову редакцію рішення в event_decisions (лістинг Г.4);
+     – обробка помилок СУБД (Problems): винятки цілісності й блокувань перетворюються на відповіді RFC 9457 (лістинг Г.5): SQLSTATE 23P01 (порушення EXCLUDE) повертає 409 reservation_overlap або 409 assignment_overlap, коди 23514, 23502, 22001 – 400 bad_request, оптимістичне блокування – 412 stale_version, інші порушення унікальності чи зовнішніх ключів – 409 integrity_conflict з інкрементом метрики rehab.database.conflicts.
+	3.6 Прикладний програмний інтерфейс
+     Для взаємодії з клієнтами обрано архітектурний стиль REST поверх HTTP/JSON. Ресурсна модель природно описує об’єкти предметної області, підтримує стандартні семантики HTTP-методів (GET, POST, PUT, PATCH, DELETE), умовні заголовки ETag/If-Match для захисту від втрачених оновлень і заголовок Location при створенні ресурсів. Відсутність потреби у складних клієнтських протоколах або генерації бінарних стабів є принциповою перевагою для вбудованих IoT-модулів, які виконують ідемпотентні PUT-запити зі стандартного HTTP-клієнта.
+     Усі бізнес-маршрути мають версіонований префікс /api/v1 і налічують 90 бізнес-операцій, доповнених 11 службовими маршрутами Spring Boot Actuator та OpenAPI/Swagger UI. Зведений огляд груп ендпоінтів наведено в табл. 3.3, а детальну специфікацію основних операцій і приклади обміну – у додатку Д.
+Таблиця 3.3 – Зведені групи ендпоінтів REST API
+№Група ресурсівОсновні шляхиК-сть операційДоступ (права / автентифікація)1Автентифікація і сесії/api/v1/auth/tokens, /auth/refresh, /auth/tokens/current3Вхід/refresh – відкриті (з rate limit); вихід – Bearer2Працівники, ролі та дозволи/api/v1/staff-accounts/**, /roles/**, /permissions/**24access.manage (зміна власного пароля – власник)3Інвентар, бейджі, IoT-модулі й ключі/api/v1/equipment-items/**, /badges/**, /badge-assignments/**, /iot-modules/**, /iot-module-assignments/**29Читання обладнання/порогів/готовності – inventory.read; керування – inventory.manage4Бронювання та огляди/api/v1/reservations/**, /inspections/**10Бронювання – booking.manage (власні або records.all); огляди – inventory.read / maintenance.manage5Події та інтервали користування/api/v1/equipment-events/**, /usage-intervals/**8Прийом апаратних подій – X-Device-Key; BLE – maintenance.report; читання – history.read / booking.manage     Продовження таблиці 3.3
+6Дефекти, ремонти та виправлення історії/api/v1/defect-reports/**, /repair-requests/**, /admin/corrections/**16Дефекти – maintenance.report; ремонти – maintenance.manage і repair.approve; виправлення – history.correct7Службові маршрути/actuator/**, /v3/api-docs*, /swagger-ui/**11Liveness/readiness – відкриті; метрики – access.manage; OpenAPI/Swagger – inventory.read
+     Перевірку автентифікації реалізовано у фільтрі SecurityConfig (лістинг Г.6), який перетворює валідний Bearer-токен працівника або ключ X-Device-Key пристрою на автентифікований контекст із набором прав SimpleGrantedAuthority. Авторизація бізнес-операцій перевіряється явно на рівні сервісів через People.require(<permission>), а доступ до власних бронювань, дефектів і інтервалів обмежується перевіркою actor.own(...) для працівників без права records.all.
+     3.7 Специфікація API
+     Специфікацію API сформовано у форматі OpenAPI 3.0.1 засобами springdoc-openapi із програмним збагаченням схем, прав доступу, кодів помилок та прикладів x-curl у класах OpenApiConfig, ApiOperations та ContractSchemas. У запущеному застосунку документація доступна за адресами /v3/api-docs (JSON), /v3/api-docs.yaml (YAML) і /swagger-ui/index.html (інтерактивний Swagger UI, захищений правом inventory.read). Еталонну рецензовану копію контракту збережено в репозиторії у файлі docs/openapi.yaml; тест OpenApiContractTests автоматично експортує актуальну специфікацію в target/openapi.yaml, валідує її приклади за JSON Schema та звіряє з еталонним контрактом.
+     Загальні правила контракту API:
+     – працівник автентифікується заголовком Authorization: Bearer <accessToken> (15 хв), а ротація виконується через POST /api/v1/auth/refresh; пристрій передає секрет у заголовку X-Device-Key;
+     – колекції підтримують параметри page (з 0, за замовчуванням 0), size (1–100, за замовчуванням 20), sort (<field>,asc|desc) та типізовані фільтри; відповідь має структуру {items, page, size, total};
+     – змінні ресурси повертають ETag: "<version>"; модифікації та скасування вимагають заголовка If-Match (відсутність повертає 428 precondition_required, застаріла версія – 412 stale_version);
+     – часові значення передаються в ISO 8601 (UTC), наприклад 2027-01-12T09:00:00Z;
+     – помилки повертаються з типом вмісту application/problem+json (RFC 9457) з полями type, title, status, detail, instance, code; використовуються коди 200, 201, 204, 400, 401, 403, 404, 409, 410, 412, 428, 429, 500.
+     Стислу специфікацію основних груп ендпоінтів і приклади запитів/відповідей наведено в додатку Д.
+     3.8 Перевірка роботи серверної частини
+     Працездатність бази даних та API перевірено на двох рівнях:
+     1. Автоматизована перевірка (./mvnw verify) на ізольованому екземплярі PostgreSQL 17 (Testcontainers) охоплює 6 тестових класів (18 тестів):
+     – RehabEquipmentApplicationTests – перевірка запуску контексту Spring Boot, міграцій Flyway та валідації JPA-схеми;
+     – DomainUnitTests (7 тестів) – перевірка правил HandoverPolicy, точності порогів заряду й віку телеметрії, переходів статусів ремонту та коректності BadgeUid;
+     – RepositoryTests (2 тести) – перевірка відображення bytea, ENUM, обмежень EXCLUDE USING gist і часткових унікальних індексів у PostgreSQL;
+     – FlywayUpgradeTests (1 тест) – перевірка оновлення наповненої даними бази з V1 до V2 зі збереженням історичних доказів видачі;
+     – OpenApiContractTests (1 тест) – експорт OpenAPI, перевірка відповідності docs/openapi.yaml та валідація JSON-схем;
+     – WorkflowApiTests (6 комплексних інтеграційних тестів) – наскрізні сценарії бронювання, конкурентних записів, пізньої телеметрії та replay, ротації ключів пристроїв і refresh-токенів, ремонту, контролю прав доступу та аудійованого видалення історії.
+     2. Функціональна перевірка через колекцію Insomnia (docs/rehab-insomnia-collection.json): виконано послідовний прогін усіх 123 запитів (90 унікальних бізнес-операцій, повтори для демонстрації конфліктів 409/412 та 11 службових маршрутів) на запущеному сервері з PostgreSQL (продемонстровано у відеозаписі, додаток А). Основні перевірені сценарії узагальнено в табл. 3.4.
+     Таблиця 3.4 – Результати функціональної перевірки ключових сценаріїв API
+№Сценарій перевіркиЗапитОчікуваний результатОтримано1Вхід адміністратораPOST /api/v1/auth/tokens200, пара accessToken і refreshToken2002Реєстрація обладнання з первинним оглядомPOST /api/v1/equipment-items201, записи в equipment_items, inspections, scheduling_history2013Завершення огляду й автопланування наступногоPUT /api/v1/inspections/{id}/completion200, оновлено огляд і створено новий відкритий огляд2004Створення бронюванняPOST /api/v1/reservations201, заголовок Location, ETag: "0"2015Перетин активних бронювань (GiST)POST /api/v1/reservations409, code = reservation_overlap (SQLSTATE 23P01)409
+
+     Продовження таблиці 3.4
+6Перенесення бронювання з актуальним If-MatchPUT /api/v1/reservations/{id}200, оновлено endsAt, новий ETag: "1"2007Скасування бронювання із застарілим ETagDELETE /api/v1/reservations/{id}412, code = stale_version4128Скасування бронювання з актуальним ETagDELETE /api/v1/reservations/{id}204, встановлено cancelled_at, слот звільнено2049Видача без телеметрії (IoT-модуль)PUT /api/v1/equipment-events/{checkoutId}201, рішення №1: rejected (telemetry_missing)20110Пізня телеметрія (80% при порозі 45%) і replayPUT /api/v1/equipment-events/{telemetryId}201, дописано рішення №2 для checkoutId: accepted20111Повернення обладнання та інтервал користуванняPUT .../equipment-events/{returnId}, GET /usage-intervals201 / 200, інтервал із заповненим returnedAt у SQL VIEW201 / 20012Оцінка готовності на момент часуGET /api/v1/equipment-items/{id}/readiness?at=...200, eligible та фактори готовності на момент at20013Ротація ключа IoT-модуляPOST /api/v1/iot-modules/{id}/credentials201, старий ключ відкликано, новий видано атомарно20114Адміністративне видалення огляду з аудитомPOST /api/v1/admin/corrections201, запис із beforeValue у незмінному history_corrections201
+
+     Продовження таблиці 3.4
+15Фіксація дефекту і ревізії заявки на ремонтPUT /defect-reports/{id}, POST /repair-requests/{id}/changes201, послідовні переходи draft → approved → in_repair → closed20116Ротація refresh-токена та захист від повторуPOST /api/v1/auth/refresh200 при першому виклику; 401 і відкликання сесії при повторі200 / 40117Проба готовності сервера та підключення БДGET /actuator/health/readiness200, status = UP (включає індикатор db)200
+     Результати автоматизованого тестування та прогону колекції підтверджують коректну роботу обмежень цілісності PostgreSQL, оптимістичних і песимістичних блокувань, детермінованого перерахунку подій, незмінного аудиту та рольової моделі доступу.
+4 ВИСНОВКИ
+     У ході виконання лабораторної роботи розроблено реляційну базу даних і прикладний програмний інтерфейс серверної частини програмної системи обліку та контролю готовності реабілітаційного обладнання. Спроєктовано модульну архітектуру на базі Java 25 та Spring Boot 4.2, побудовано UML-діаграму прецедентів і ER-діаграму, а також реалізовано схему PostgreSQL 17 із 28 таблиць, 30 зовнішніх ключів, 3 типів ENUM, SQL-представлення equipment_usage_intervals, 3 тригерів, 4 обмежень EXCLUDE USING gist і 3 часткових унікальних індексів, керовану міграціями Flyway.
+     Реалізовано шар доступу до даних на основі поєднання Spring Data JPA / Hibernate (ddl-auto: validate) із транзакційними песимістичними й адвайзерними блокуваннями, оптимістичним захистом версій (ETag/If-Match), ідемпотентним прийомом подань за клієнтськими UUID, детермінованим перерахунком подій при запізнілій телеметрії та незмінним журналом аудиту. Створено REST API (90 бізнес-операцій /api/v1 і 11 службових маршрутів) із рольовим доступом, автентифікацією працівників і IoT-модулів, обробкою помилок у форматі RFC 9457 і верифікованою специфікацією OpenAPI 3.0.1. Коректність роботи підтверджено 18 автоматизованими тестами з Testcontainers PostgreSQL 17 та успішним прогоном колекції зі 123 запитів. Отримані результати створюють надійну основу для розширення бізнес-логіки й інтеграції клієнтських застосунків у наступних лабораторних роботах.
+5 ВИКОРИСТАНІ ДЖЕРЕЛА
+     1. ДСТУ 3008:2015. Інформація та документація. Звіти у сфері науки і техніки. Структура та правила оформлювання. Київ: ДП «УкрНДНЦ», 2016. 26 с.
+     2. ДСТУ 8302:2015. Інформація та документація. Бібліографічне посилання. Загальні положення та правила складання. Київ: ДП «УкрНДНЦ», 2016. 17 с.
+     3. OMG Unified Modeling Language (OMG UML). Version 2.5.1. Needham: Object Management Group, 2017. 796 p.
+     4. Chen P. P. The Entity-Relationship Model – Toward a Unified View of Data. ACM Transactions on Database Systems. 1976. Vol. 1, No. 1. P. 9–36.
+     5. Codd E. F. Further Normalization of the Data Base Relational Model. Data Base Systems. Englewood Cliffs: Prentice-Hall, 1972. P. 33–64.
+     6. Fielding R. T. Architectural Styles and the Design of Network-based Software Architectures: dissertation. Irvine: University of California, 2000. 162 p.
+     7. RFC 9110. HTTP Semantics. URL: https://www.rfc-editor.org/rfc/rfc9110 (дата звернення: 10.12.2026).
+     8. RFC 9457. Problem Details for HTTP APIs. URL: https://www.rfc-editor.org/rfc/rfc9457 (дата звернення: 10.12.2026).
+     9. OpenAPI Specification. Version 3.0.3. URL: https://spec.openapis.org/oas/v3.0.3 (дата звернення: 10.12.2026).
+     10. Spring Boot Reference Documentation. URL: https://docs.spring.io/spring-boot/ (дата звернення: 10.12.2026).
+     11. Spring Data JPA Reference Documentation. URL: https://docs.spring.io/spring-data/jpa/reference/ (дата звернення: 10.12.2026).
+     12. Flyway Documentation. URL: https://documentation.red-gate.com/fd (дата звернення: 10.12.2026).
+     13. PostgreSQL 17 Documentation. URL: https://www.postgresql.org/docs/17/ (дата звернення: 10.12.2026).
+
+
+
+ДОДАТОК А
+Відеозапис
+Відеозапис презентації результатів лабораторної роботи: https://youtu.be/KuoibymxHTY.
+Хронологічний опис відеозапису:
+00:00 - Вступ. Проєкт. Технології
+00:40 – Опис Flyway
+01:07 – Структура проекту
+04:03 – Запуск колекції
+04:45 – Підготовка середовища
+09:55 – Бронювання та захист ETag
+12:49 – Пізня телеметрія, перерахунок
+15:00 – Події пристроїв та інтервали користування
+19:15 – Інвертар, бейджі та IoT-модулі
+24:00 – Огляди, виправлення історії
+26:10 – Дефекти та заявки на ремонт
+27:45 – Керування доступом ролями та сесіями
+29:30 – Службові маршрути
+
+ДОДАТОК Б
+GitHub репозиторій
+Посилання на GitHub: https://github.com/NureBukhantsovDanylo/ark-pzpi-24-3-bukhantsov-danylo
+
+
+ДОДАТОК В
+Графічні матеріали
+Рисунок 2.1 – UML-діаграма прецедентів серверної частини
+
+
+Рисунок 2.2 – ER-діаграма
+
+
+ДОДАТОК Г
+Програмний код
+     Нижче наведено основні фрагменти програмного коду, які реалізують ключові обмеження бази даних, ORM-відображення, транзакційні блокування, ідемпотентний прийом і перерахунок подій, глобальну обробку помилок БД та автентифікацію.
+     Г.1 Ключові обмеження PostgreSQL, SQL-представлення та тригери
+     Файли src/main/resources/db/migration/V1__init.sql (рядки 583–672) та V2__workflow_support.sql (рядки 70–106):
+ 1  -- V1__init.sql: заборона часових накладень активних бронювань і прив'язок
+ 2  ALTER TABLE reservations
+ 3      ADD CONSTRAINT reservations_no_active_overlap
+ 4      EXCLUDE USING gist (
+ 5          equipment_item_id WITH =,
+ 6          tstzrange(starts_at, ends_at, '[)') WITH &&
+ 7      ) WHERE (cancelled_at IS NULL);
+ 8  
+ 9  CREATE UNIQUE INDEX inspections_one_pending_per_item
+10      ON inspections (equipment_item_id)
+11      WHERE completed_at IS NULL;
+12  
+13  CREATE UNIQUE INDEX iot_module_credentials_one_active
+14      ON iot_module_credentials (iot_module_id)
+15      WHERE revoked_at IS NULL;
+16  
+17  -- Представлення обчислених інтервалів користування обладнанням
+18  CREATE VIEW equipment_usage_intervals AS
+19  WITH accepted_handovers AS (
+20      SELECT a.equipment_item_id, b.staff_account_id, e.id, e.event_type,
+21             e.occurred_at, e.received_at
+22      FROM equipment_events AS e
+23      JOIN iot_module_assignments AS a ON a.id = e.iot_module_assignment_id
+24      JOIN badge_assignments AS b ON b.id = e.badge_assignment_id
+25      JOIN LATERAL (
+26          SELECT d.outcome FROM event_decisions AS d
+27          WHERE d.event_id = e.id ORDER BY d.decision_no DESC LIMIT 1
+28      ) AS decision ON decision.outcome = 'accepted'
+29      WHERE e.event_type IN ('checkout', 'return_to_stock')
+30  ), ordered_handovers AS (
+31      SELECT equipment_item_id, staff_account_id, id, event_type, occurred_at,
+32             lead(id) OVER stream AS next_id,
+33             lead(event_type) OVER stream AS next_type,
+34             lead(occurred_at) OVER stream AS next_occurred_at,
+35             lead(staff_account_id) OVER stream AS next_staff_account_id
+36      FROM accepted_handovers
+37      WINDOW stream AS (
+38          PARTITION BY equipment_item_id
+39          ORDER BY occurred_at, received_at, id
+40      )
+41  )
+42  SELECT equipment_item_id, staff_account_id,
+43         id AS checkout_event_id, occurred_at AS checked_out_at,
+44         CASE WHEN next_type = 'return_to_stock' AND next_staff_account_id = staff_account_id
+45              THEN next_id END AS return_event_id,
+46         CASE WHEN next_type = 'return_to_stock' AND next_staff_account_id = staff_account_id
+47              THEN next_occurred_at END AS returned_at
+48  FROM ordered_handovers
+49  WHERE event_type = 'checkout';
+50  
+51  -- V2__workflow_support.sql: захист журналу виправлень та знімки планування
+52  CREATE FUNCTION protect_correction_history() RETURNS trigger LANGUAGE plpgsql AS $$
+53  BEGIN
+54      RAISE EXCEPTION 'Correction history is append-only' USING ERRCODE = '55000';
+55  END $$;
+56  CREATE TRIGGER correction_history_immutable BEFORE UPDATE OR DELETE OR TRUNCATE
+57      ON history_corrections FOR EACH STATEMENT EXECUTE FUNCTION protect_correction_history();
+58  
+59  CREATE FUNCTION record_schedule_history() RETURNS trigger LANGUAGE plpgsql AS $$
+60  DECLARE effective timestamptz;
+61  BEGIN
+62      IF TG_OP = 'DELETE' THEN
+63          DELETE FROM scheduling_history WHERE kind=TG_TABLE_NAME AND record_id=OLD.id;
+64          RETURN OLD;
+65      END IF;
+66      effective := coalesce(nullif(current_setting('rehab.schedule_effective_at',true),'')::timestamptz, NEW.updated_at);
+67      IF current_setting('rehab.correction',true) = 'on' AND TG_OP='UPDATE' THEN
+68          SELECT effective_at INTO effective FROM scheduling_history
+69              WHERE kind=TG_TABLE_NAME AND record_id=OLD.id AND version=OLD.version;
+70          effective := coalesce(effective, OLD.created_at);
+71      END IF;
+72      INSERT INTO scheduling_history
+73          VALUES (TG_TABLE_NAME,NEW.id,NEW.version,NEW.equipment_item_id,effective,to_jsonb(NEW));
+74      RETURN NEW;
+75  END $$;
+76  CREATE TRIGGER reservation_history AFTER INSERT OR UPDATE OR DELETE ON reservations
+77      FOR EACH ROW EXECUTE FUNCTION record_schedule_history();
+78  CREATE TRIGGER inspection_history AFTER INSERT OR UPDATE OR DELETE ON inspections
+79      FOR EACH ROW EXECUTE FUNCTION record_schedule_history();
+     Г.2 Базовий клас версіонування та ORM-сутність EquipmentEvent
+     Файли src/main/java/com/nure/rehabequipment/shared/entity/Versioned.java та src/main/java/com/nure/rehabequipment/events/entity/EquipmentEvent.java (основні поля та анотації):
+ 1  @MappedSuperclass
+ 2  public abstract class Versioned {
+ 3      @Version private long version;
+ 4  
+ 5      public long getVersion() {
+ 6          return version;
+ 7      }
+ 8  }
+ 9  
+10  @Entity
+11  @Table(name = "equipment_events")
+12  @EntityListeners(AuditingEntityListener.class)
+13  public class EquipmentEvent extends Versioned {
+14      @Id private UUID id;
+15  
+16      @Enumerated(EnumType.STRING)
+17      @JdbcTypeCode(SqlTypes.NAMED_ENUM)
+18      @Column(name = "event_type", columnDefinition = "equipment_event_type", nullable = false)
+19      private EquipmentEventType eventType;
+20  
+21      @ManyToOne(fetch = FetchType.LAZY, optional = true)
+22      @JoinColumn(name = "iot_module_assignment_id")
+23      private IotModuleAssignment iotModuleAssignment;
+24  
+25      @ManyToOne(fetch = FetchType.LAZY, optional = true)
+26      @JoinColumn(name = "iot_module_id")
+27      private IotModule iotModule;
+28  
+29      @ManyToOne(fetch = FetchType.LAZY, optional = true)
+30      @JoinColumn(name = "reported_by_staff_id")
+31      private StaffAccount reportedByStaff;
+32  
+33      @ManyToOne(fetch = FetchType.LAZY, optional = true)
+34      @JoinColumn(name = "badge_assignment_id")
+35      private BadgeAssignment badgeAssignment;
+36  
+37      @Column(name = "unmatched_badge_uid")
+38      private byte[] unmatchedBadgeUid;
+39  
+40      @Column(name = "occurred_at", nullable = false)
+41      private Instant occurredAt;
+42  
+43      @CreatedDate
+44      @Column(name = "received_at", nullable = false, updatable = false)
+45      private Instant receivedAt;
+46  
+47      @LastModifiedDate
+48      @Column(name = "updated_at", nullable = false)
+49      private Instant updatedAt;
+50  
+51      @ManyToOne(fetch = FetchType.LAZY, optional = false)
+52      @JoinColumn(name = "source_module_id")
+53      private IotModule sourceModule;
+54  
+55      @Column(name = "scanned_badge_uid")
+56      private byte[] scannedBadgeUid;
+57      // геттери та сеттери (із захисним копіюванням byte[])
+58  }
+     Г.3 Транзакційні блокування та керування бронюваннями
+     Файли src/main/java/com/nure/rehabequipment/shared/Locks.java та src/main/java/com/nure/rehabequipment/scheduling/service/SchedulingService.java (методи createReservation і reservation):
+ 1  @Component
+ 2  public class Locks {
+ 3      private final JdbcClient db;
+ 4      private final EntityManager em;
+ 5  
+ 6      public void topology(boolean exclusive) {
+ 7          String function = exclusive ? "pg_advisory_xact_lock" : "pg_advisory_xact_lock_shared";
+ 8          db.sql("select " + function + "(7824351201)").query((rs, i) -> true).single();
+ 9      }
+10  
+11      public void item(long id) {
+12          lock("equipment_items", id);
+13      }
+14  
+15      private void lock(String table, long id) {
+16          db.sql("select id from " + table + " where id=? for update")
+17                  .param(id)
+18                  .query(Long.class)
+19                  .optional()
+20                  .orElseThrow(ApiException::missing);
+21      }
+22      // методи module(), staff(), require(), edit()
+23  }
+24  
+25  // SchedulingService.java
+26  public long createReservation(ReservationCreate body) {
+27      var actor = People.require("booking.manage");
+28      period(body.startsAt(), body.endsAt());
+29      locks.topology(false);
+30      locks.item(body.equipmentItemId());
+31      var item = locks.require(EquipmentItem.class, body.equipmentItemId());
+32      if (item.getRetiredAt() != null)
+33          throw ApiException.conflict("item_retired", "The equipment has been retired.");
+34      var r = new Reservation();
+35      r.setEquipmentItem(item);
+36      r.setStaffAccount(locks.require(StaffAccount.class, actor.id()));
+37      r.setStartsAt(body.startsAt());
+38      r.setEndsAt(body.endsAt());
+39      em.persist(r);
+40      em.flush();
+41      replay.replay(item.getId(), r.getCreatedAt());
+42      return r.getId();
+43  }
+44  
+45  public void reservation(long id, String tag, ReservationPeriod period) {
+46      var actor = People.require("booking.manage");
+47      locks.topology(false);
+48      var r = locks.require(Reservation.class, id);
+49      locks.item(r.getEquipmentItem().getId());
+50      em.refresh(r, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+51      actor.own(r.getStaffAccount().getId());
+52      Preconditions.match(tag, r.getVersion());
+53      Instant now = Times.micro(clock.instant());
+54      if (period == null) {
+55          if (r.getCancelledAt() == null) r.setCancelledAt(now);
+56      } else {
+57          if (r.getCancelledAt() != null)
+58              throw ApiException.conflict("reservation_cancelled", "The reservation was cancelled.");
+59          period(period.startsAt(), period.endsAt());
+60          r.setStartsAt(period.startsAt());
+61          r.setEndsAt(period.endsAt());
+62      }
+63      em.flush();
+64      replay.replay(r.getEquipmentItem().getId(), now);
+65  }
+     Г.4 Ідемпотентний прийом подій і детермінований перерахунок рішень
+     Файли src/main/java/com/nure/rehabequipment/events/service/EventService.java (метод submit) та ReplayService.java (методи evaluate і append):
+ 1  // EventService.java
+ 2  public Delivery submit(UUID id, EventSubmit body) {
+ 3      var actor = People.current();
+ 4      boolean diagnostic = body instanceof EventSubmit.Diagnostic;
+ 5      if (diagnostic) People.require("maintenance.report");
+ 6      else if (!actor.device()) throw ApiException.denied();
+ 7      locks.topology(false);
+ 8      if (!receipts.reserve("event", id, actor.source(), body, () -> body.equals(original(id))))
+ 9          return delivery(id, false);
+10      if (body.occurredAt().isAfter(clock.instant().plus(clockSkew)))
+11          throw ApiException.bad("occurredAt is beyond the supported device clock skew.");
+12      var e = new EquipmentEvent();
+13      e.setId(id);
+14      e.setOccurredAt(body.occurredAt());
+15      e.setEventType(body.eventType());
+16      Long item = null;
+17      if (body instanceof EventSubmit.Diagnostic diagnosticBody) {
+18          var m = modules.findByDeviceIdentifier(diagnosticBody.deviceIdentifier())
+19                  .orElseThrow(ApiException::missing);
+20          e.setIotModule(m);
+21          e.setSourceModule(m);
+22          e.setReportedByStaff(locks.require(StaffAccount.class, actor.id()));
+23      } else {
+24          var a = moduleAt(actor.id(), body.occurredAt());
+25          item = a.getEquipmentItem().getId();
+26          locks.item(item);
+27          e.setIotModuleAssignment(a);
+28          e.setSourceModule(a.getIotModule());
+29          if (body instanceof EventSubmit.Handover h) {
+30              byte[] uid = HexFormat.of().parseHex(h.badgeUid());
+31              e.setScannedBadgeUid(uid);
+32              var badge = badgeAt(uid, h.occurredAt());
+33              if (badge.isPresent()) e.setBadgeAssignment(badge.get());
+34              else e.setUnmatchedBadgeUid(uid);
+35          }
+36      }
+37      em.persist(e);
+38      Measurement m = switch (body) {
+39          case EventSubmit.Telemetry t -> t.measurement();
+40          case EventSubmit.Diagnostic d -> d.measurement();
+41          default -> null;
+42      };
+43      if (m != null) em.persist(MeasurementMapper.toEntity(e, m));
+44      em.flush();
+45      if (item != null) replay.replay(item, e.getOccurredAt());
+46      else replay.append(id, "accepted", null);
+47      var lag = Duration.between(body.occurredAt(), clock.instant());
+48      if (!lag.isNegative()) meters.timer("rehab.ingestion.lag").record(lag);
+49      return delivery(id, true);
+50  }
+51  
+52  // ReplayService.java
+53  private void evaluate(long equipment, Instant from) {
+54      var initial = from == null
+55              ? new EventStreamRepository.State(null, null)
+56              : stream.stateAt(equipment, from, false);
+57      Long holder = initial.holder();
+58      Charge charge = initial.charge();
+59      for (var e : stream.since(equipment, from)) {
+60          List<String> gates = List.of();
+61          if (e.type() == EquipmentEventType.checkout && e.staff() != null)
+62              gates = HandoverPolicy.readiness(
+63                      facts.at(equipment, e.staff(), e.at()), e.at(), holder, charge);
+64          String reason = HandoverPolicy.decide(e.type(), e.staff(), e.badgeActive(), holder, gates);
+65          if (e.type() == EquipmentEventType.telemetry && e.charge() == null)
+66              reason = "measurement_missing";
+67          if (e.manualRejection() != null) reason = e.manualRejection();
+68          String outcome = reason == null ? "accepted" : "rejected";
+69          if (!outcome.equals(e.outcome()) || !Objects.equals(reason, e.reason()))
+70              append(e.id(), outcome, reason,
+71                      e.manualRejection() != null ? "administrative_rejection" : reason);
+72          if (reason != null) continue;
+73          switch (e.type()) {
+74              case checkout -> holder = e.staff();
+75              case return_to_stock -> holder = null;
+76              case telemetry -> charge = new Charge(e.at(), e.charge());
+77              default -> {}
+78          }
+79      }
+80  }
+81  
+82  private void append(UUID event, String outcome, String reason, String meterReason) {
+83      int no = db.sql("update equipment_events set decision_sequence=decision_sequence+1,version=version+1,updated_at=? where id=? returning decision_sequence")
+84              .param(Times.sql(clock.instant())).param(event).query(Integer.class).single();
+85      db.sql("insert into event_decisions(event_id,decision_no,outcome,rejection_code,decided_at) values (?,?,?::event_outcome,?,?)")
+86              .param(event).param(no).param(outcome).param(reason)
+87              .param(Times.sql(clock.instant())).update();
+88      if (meterReason != null)
+89          meters.counter("rehab.event.rejections", "reason", meterReason).increment();
+90  }
+     Г.5 Глобальна обробка помилок бази даних у форматі RFC 9457
+     Файл src/main/java/com/nure/rehabequipment/shared/Problems.java (ключові методи):
+ 1  @RestControllerAdvice
+ 2  public class Problems extends ResponseEntityExceptionHandler {
+ 3      public static ProblemDetail problem(ApiException e, String path) {
+ 4          var problem = ProblemDetail.forStatusAndDetail(e.status, e.getMessage());
+ 5          problem.setType(URI.create("urn:rehab:problem:" + e.code.replace('_', '-')));
+ 6          problem.setInstance(URI.create(path));
+ 7          problem.setProperty("code", e.code);
+ 8          if (e.code.equals("reservation_overlap")) problem.setTitle("Equipment already reserved");
+ 9          return problem;
+10      }
+11  
+12      @ExceptionHandler({
+13          OptimisticLockingFailureException.class,
+14          jakarta.persistence.OptimisticLockException.class
+15      })
+16      public ProblemDetail stale(Exception e, HttpServletRequest request) {
+17          return problem(Preconditions.stale(), request.getRequestURI());
+18      }
+19  
+20      @ExceptionHandler({
+21          DataIntegrityViolationException.class,
+22          org.hibernate.exception.ConstraintViolationException.class,
+23          org.hibernate.exception.DataException.class
+24      })
+25      public ProblemDetail integrity(Exception e, HttpServletRequest request) {
+26          Throwable cause = e;
+27          while (cause != null && !(cause instanceof SQLException)) cause = cause.getCause();
+28          String state = cause instanceof SQLException sql ? sql.getSQLState() : "";
+29          String message = cause == null ? "" : Objects.toString(cause.getMessage(), "");
+30          ApiException error = switch (state) {
+31              case "23P01" -> message.contains("reservations_no_active_overlap")
+32                      ? ApiException.conflict("reservation_overlap",
+33                              "The equipment already has an overlapping reservation.")
+34                      : ApiException.conflict("assignment_overlap",
+35                              "This assignment overlaps an existing assignment.");
+36              case "23514", "23502", "22001" ->
+37                      ApiException.bad("A field violates its database constraint.");
+38              default -> ApiException.conflict("integrity_conflict",
+39                      "A unique value or a dependent record conflicts with the operation.");
+40          };
+41          meters.counter("rehab.database.conflicts", "code", error.code).increment();
+42          return problem(error, request.getRequestURI());
+43      }
+44  }
+Г.6 Налаштування безпеки й автентифікації за токеном і ключем пристрою
+     Файл src/main/java/com/nure/rehabequipment/access/service/SecurityConfig.java (фрагмент ланцюга фільтрів apiSecurity):
+ 1  http.csrf(AbstractHttpConfigurer::disable)
+ 2          .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+ 3          .authorizeHttpRequests(a -> a
+ 4                  .requestMatchers(HttpMethod.POST, "/api/v1/auth/tokens", "/api/v1/auth/refresh").permitAll()
+ 5                  .requestMatchers("/actuator/health/liveness", "/actuator/health/readiness").permitAll()
+ 6                  .requestMatchers("/v3/api-docs", "/v3/api-docs.yaml", "/v3/api-docs/**",
+ 7                          "/swagger-ui.html", "/swagger-ui/**").hasAuthority("inventory.read")
+ 8                  .requestMatchers("/actuator/metrics", "/actuator/metrics/**").hasAuthority("access.manage")
+ 9                  .anyRequest().authenticated());
+10  
+11  http.addFilterBefore(new OncePerRequestFilter() {
+12      @Override
+13      protected void doFilterInternal(
+14              HttpServletRequest req, HttpServletResponse res, FilterChain chain)
+15              throws ServletException, IOException {
+16          String auth = req.getHeader("Authorization"), device = req.getHeader("X-Device-Key");
+17          if (auth != null || device != null) {
+18              boolean hardware = device != null;
+19              if ((hardware && auth != null) || (!hardware && !auth.startsWith("Bearer "))) {
+20                  write(res, req, json, ApiException.unauthenticated());
+21                  return;
+22              }
+23              var identity = sessions.authenticate(hardware ? device : auth.substring(7), hardware);
+24              if (identity.isEmpty()) {
+25                  write(res, req, json, ApiException.unauthenticated());
+26                  return;
+27              }
+28              var actor = identity.get();
+29              SecurityContextHolder.getContext().setAuthentication(
+30                      UsernamePasswordAuthenticationToken.authenticated(
+31                              actor, null,
+32                              actor.permissions().stream().map(SimpleGrantedAuthority::new).toList()));
+33          }
+34          chain.doFilter(req, res);
+35      }
+36  }, AnonymousAuthenticationFilter.class);
+
+
+ДОДАТОК Д
+Специфікація API
+     Специфікацію узагальнено на основі OpenAPI-контракту docs/openapi.yaml і перевірено на запущеному сервері. Нижче наведено ключові ендпоінти кожної функціональної групи (повний перелік усіх 90 бізнес-операцій та 11 службових маршрутів міститься у файлі docs/openapi.yaml репозиторію).
+     Д.1 Автентифікація та керування доступом
+     Основні ендпоінти групи описано в табл. Д.1.
+     Таблиця Д.1 – Основні ендпоінти групи «Автентифікація та керування доступом»
+ЕндпоінтЗапитВідповідьПомилкиPOST /api/v1/auth/tokens (доступ: усі)тіло: username, password200: {accessToken, refreshToken, tokenType, expiresIn}400; 401 – невірні дані; 429 – перевищено 30 спроб/хвPOST /api/v1/auth/refresh (доступ: усі)тіло: refreshToken200: нова пара токенів (старий refresh-токен ротується)400; 401 – недійсний або повторно використаний (відкликає сесію); 429DELETE /api/v1/auth/tokens/current (доступ: Bearer)заголовок Authorization204: без тіла (сесію відкликано)401POST /api/v1/staff-accounts (доступ: access.manage)тіло: username, password (≥ 12 симв.), displayName201: профіль працівника + ETag, Location400; 401; 403; 409 – логін існуєPUT /api/v1/staff-accounts/{staffId}/roles/{roleId} (доступ: access.manage)шлях: staffId, roleId201 (або 200 ідемпотентно): призначення ролі401; 403; 404
+     Приклад використання: отримання пари токенів працівника.
+POST /api/v1/auth/tokens
+Content-Type: application/json
+
+{"username": "admin", "password": "StrongPassword123!"}
+     Відповідь 200 OK:
+{
+  "accessToken": "7xK9pM2v...",
+  "refreshToken": "Qm4nR8zL...",
+  "tokenType": "Bearer",
+  "expiresIn": 900
+}
+     Д.2 Облік обладнання, NFC-бейджів та IoT-модулів
+     Основні ендпоінти групи описано в табл. Д.2.
+     Таблиця Д.2 – Основні ендпоінти групи «Облік обладнання, NFC-бейджів та IoT-модулів»
+ЕндпоінтЗапитВідповідьПомилкиPOST /api/v1/equipment-items (доступ: inventory.manage)тіло: inventoryNumber, name, nfcTagUid (hex), inspectionIntervalDays201: картка обладнання + автостворений первинний огляд, ETag400; 401; 403; 409 – дубль номера чи NFC-міткиGET /api/v1/equipment-items (доступ: inventory.read)параметри: page, size, sort, inventoryNumber, nfcTagUid, retired200: {items, page, size, total}400; 401; 403POST /api/v1/badge-assignments (доступ: inventory.manage)тіло: badgeUid (hex), staffAccountId, assignedAt201: прив’язка бейджа + ETag400; 404; 409 (assignment_overlap)POST /api/v1/iot-module-assignments (доступ: inventory.manage)тіло: moduleId, equipmentItemId, assignedAt201: прив’язка модуля + ETag400; 404; 409 (assignment_overlap)POST /api/v1/iot-modules/{moduleId}/credentials (доступ: inventory.manage)тіло (необов’язкове): expectedActiveId (для атомарної ротації)201: {credential, secret} (секрет повертається одноразово)400; 404; 409
+     Приклад використання: реєстрація одиниці обладнання.
+POST /api/v1/equipment-items
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "inventoryNumber": "REHAB-001",
+  "name": "Тренажер ходьби",
+  "nfcTagUid": "04a1b2c3d4e5f6",
+  "inspectionIntervalDays": 30
+}
+     Відповідь 201 Created (ETag: "0"):
+{
+  "id": 42,
+  "inventoryNumber": "REHAB-001",
+  "name": "Тренажер ходьби",
+  "nfcTagUid": "04a1b2c3d4e5f6",
+  "inspectionIntervalDays": 30,
+  "retiredAt": null,
+  "createdAt": "2026-12-10T08:00:00Z",
+  "updatedAt": "2026-12-10T08:00:00Z",
+  "version": 0
+}
+     Д.3 Бронювання, огляди та пороги заряду
+     Таблиця Д.3 – Основні ендпоінти групи «Бронювання, огляди та пороги заряду»
+ЕндпоінтЗапитВідповідьПомилкиPOST /api/v1/reservations (доступ: booking.manage)тіло: equipmentItemId, startsAt, endsAt201: бронювання + ETag, Location400; 404; 409 (reservation_overlap або item_retired)PUT /api/v1/reservations/{id} (доступ: booking.manage)заголовок If-Match; тіло: startsAt, endsAt200: оновлене бронювання + новий ETag400; 403; 404; 409; 412 (stale_version); 428DELETE /api/v1/reservations/{id} (доступ: booking.manage)заголовок If-Match204: без тіла (встановлено cancelledAt)403; 404; 412; 428PUT /api/v1/inspections/{id}/completion (доступ: maintenance.manage)шлях: id200: завершений огляд (наступний створюється автоматично)401; 403; 404POST /api/v1/equipment-items/{equipmentId}/charge-thresholds (доступ: inventory.manage)тіло: effectiveFrom, minimumPercent (0..100)201: запис порога + запуск replay400; 404; 409     Приклад використання: конфлікт накладання бронювань (EXCLUDE USING gist).
+POST /api/v1/reservations
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"equipmentItemId": 42, "startsAt": "2027-01-12T09:00:00Z", "endsAt": "2027-01-12T10:00:00Z"}
+     Відповідь 409 Conflict (Content-Type: application/problem+json):
+{
+  "type": "urn:rehab:problem:reservation-overlap",
+  "title": "Equipment already reserved",
+  "status": 409,
+  "detail": "The equipment already has an overlapping reservation.",
+  "instance": "/api/v1/reservations",
+  "code": "reservation_overlap"
+}
+     Д.4 Події пристроїв, інтервали користування та готовність
+     Основні ендпоінти групи описано в табл. Д.4.
+     Таблиця Д.4 – Основні ендпоінти групи «Події пристроїв, інтервали користування та готовність»
+ЕндпоінтЗапитВідповідьПомилкиPUT /api/v1/equipment-events/{eventId} (доступ: X-Device-Key або maintenance.report для ble_diagnostic)шлях: eventId (uuid); поліморфне тіло (eventType, occurredAt, опційно badgeUid / measurement / deviceIdentifier)201 (нова) або 200 (ідемпотентний повтор): картка події з поточним outcome і rejectionCode400; 401; 403; 409 (identifier_reused, module_assignment_missing); 410 (deleted_submission)GET /api/v1/equipment-events/{eventId}/decisions (доступ: history.read)шлях: eventId; параметри: page, size, outcome200: сторінка рішень DecisionView (усі редакції після replay)401; 403; 404GET /api/v1/usage-intervals (доступ: booking.manage)параметри: equipmentItemId, staffAccountId, open, from, to200: сторінка інтервалів із VIEW equipment_usage_intervals400; 401; 403
+
+
+     Продовження табл. Д.4
+GET /api/v1/equipment-items/{id}/readiness (доступ: inventory.read)шлях: id; параметр: at (необов’язковий ISO 8601)200: {equipmentItemId, at, eligible, reasons[], minimumPercent, chargePercent, telemetryAt, inspectionDueAt, holderStaffId}400; 401; 403; 404
+     Приклад використання: надсилання події видачі від IoT-модуля та перевірка готовності.
+PUT /api/v1/equipment-events/6f8c2c50-3a1e-4b7b-9a4e-1b2c3d4e5f60
+X-Device-Key: <device-secret>
+Content-Type: application/json
+
+{"eventType": "checkout", "occurredAt": "2026-12-10T08:15:00Z", "badgeUid": "04112233445566"}
+     Відповідь 201 Created:
+{
+  "eventId": "6f8c2c50-3a1e-4b7b-9a4e-1b2c3d4e5f60",
+  "equipmentItemId": 42,
+  "eventType": "checkout",
+  "occurredAt": "2026-12-10T08:15:00Z",
+  "receivedAt": "2026-12-10T08:15:01Z",
+  "updatedAt": "2026-12-10T08:15:01Z",
+  "moduleId": 7,
+  "reportedByStaffId": null,
+  "badgeAssignmentId": 12,
+  "unmatchedBadgeUid": null,
+  "outcome": "rejected",
+  "rejectionCode": "telemetry_missing",
+  "version": 1
+}
+     Д.5 Дефекти, заявки на ремонт та виправлення історії
+     Основні ендпоінти групи описано в табл. Д.5.
+     Таблиця Д.5 – Основні ендпоінти групи «Дефекти, заявки на ремонт та виправлення історії»
+ЕндпоінтЗапитВідповідьПомилкиPUT /api/v1/defect-reports/{reportId} (доступ: maintenance.report)шлях: reportId (uuid); тіло: equipmentItemId, reportedAt, description201 (або 200 при повторі): картка дефекту + ETag400; 404; 409; 410     Продовження табл. Д.5
+POST /api/v1/repair-requests (доступ: maintenance.manage)тіло: defectReportId, generatedText201: заявка зі статусом draft + ETag400; 404; 409 (repair_attempt_exists)POST /api/v1/repair-requests/{repairId}/changes (доступ: maintenance.manage; repair.approve для approved/rejected)заголовок If-Match; тіло: рівно одне з newStatus або newDraftText201: нова ревізія заявки (revisionNo)400; 403; 404; 409 (repair_transition_invalid); 412; 428POST /api/v1/admin/corrections (доступ: history.correct)тіло: targetUri, targetVersion, action (replace/delete), reason, replacement201: запис аудиту CorrectionView із beforeValue/afterValue400; 403; 404; 409 (stale_target)GET /api/v1/admin/corrections/{correctionId} (доступ: history.correct)шлях: correctionId200: деталі виправлення з незмінного журналу401; 403; 404
+     Приклад використання: адміністративне видалення помилкового огляду з фіксацією в аудиті.
+POST /api/v1/admin/corrections
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "targetUri": "/api/v1/inspections/15",
+  "targetVersion": 0,
+  "action": "delete",
+  "reason": "Помилково створений запис огляду під час тестового введення"
+}
+     Відповідь 201 Created:
+{
+  "correctionId": 1,
+  "targetType": "Inspection",
+  "targetUri": "/api/v1/inspections/15",
+  "actorId": 1,
+  "action": "delete",
+  "reason": "Помилково створений запис огляду під час тестового введення",
+  "beforeValue": {"id": 15, "equipment_item_id": 42, "version": 0, "...": "..."},
+  "afterValue": null,
+  "correctedAt": "2026-12-10T08:25:10Z"
+}
+     Д.6 Службові маршрути та OpenAPI
+     Основні службові ендпоінти описано в табл. Д.6.
+     Таблиця Д.6 – Основні службові ендпоінти
+ЕндпоінтДоступВідповідьПризначенняGET /actuator/health/readinessусі200: {"status": "UP"} (503, якщо БД недоступна)Перевірка готовності сервісу та з’єднання з PostgreSQLGET /actuator/health/livenessусі200: {"status": "UP"}Перевірка працездатності процесу JVMGET /actuator/metricsaccess.manage200: перелік метрик JVM, HikariCP та rehab.*Моніторинг продуктивності й конфліктів БДGET /v3/api-docs.yamlinventory.read200: специфікація OpenAPI 3.0.1 у YAMLОтримання машиночитаного контракту APIGET /swagger-ui/index.htmlinventory.read200: HTML-сторінка Swagger UIІнтерактивний перегляд і тестування API
+     Приклад використання: перевірка готовності сервера та з’єднання з БД.
+GET /actuator/health/readiness
+     Відповідь 200 OK:
+{"status": "UP"}
+
+40
+
+
