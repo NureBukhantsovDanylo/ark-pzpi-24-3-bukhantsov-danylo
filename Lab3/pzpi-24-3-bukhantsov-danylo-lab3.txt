@@ -1,0 +1,567 @@
+﻿МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ
+
+ХАРКІВСЬКИЙ НАЦІОНАЛЬНИЙ
+УНІВЕРСИТЕТ РАДІОЕЛЕКТРОНІКИ
+
+Кафедра «Програмна інженерія»
+
+
+
+
+ЗВІТ
+до лабораторної роботи № 3
+з дисципліни «Аналіз та рефакторинґ коду»
+на тему: «Розробка бізнес логіки та функцій адміністрування серверної частини системи»
+
+
+
+Виконав
+ст. гр. ПЗПІ-24-3
+Буханцов Данило Олександрович
+
+
+Перевірив
+ст. викладач катедри ПІ
+Сокорчук Ігор Петрович
+
+
+
+Харків 2026
+
+1 ІСТОРІЯ ЗМІН
+№ДатаВерсія звітуОпис змін та виправлень105.11.20260.1Створено структуру звіту, оформлено завдання та описано архітектуру бізнес-логіки й розподіл відповідальності між модулями (events, scheduling, maintenance, inventory, access, shared).214.11.20260.2Додано математичну модель оцінки готовності обладнання (HandoverPolicy), таблицю правил і кодів відхилень, а також опис ідемпотентного прийому подій та перерахунку рішень (ReplayService).325.11.20260.3Описано бізнес-логіку планування (бронювання з GiST/ETag, цикл регламентних оглядів, пороги заряду) та обслуговування (фіксація дефектів і кінцевий автомат заявок на ремонт MaintenanceService).406.12.20260.4Додано розділи щодо функцій адміністрування (RBAC, облік інвентарю, темпоральні прив’язки, ротація ключів IoT, аудит виправлень історії CorrectionService), безпеки, роботи з часом і локалізації.515.12.20260.5Додано результати тестування (18 тестів PostgreSQL 17 Testcontainers та прогін колекції Insomnia), UML-діаграми діяльності й послідовності (додаток В) і ключові фрагменти коду (додаток Г).622.12.20261.0Закінчено оформлення звіту та GitHub-репозиторію, висновки, оформлено список використаних джерел і виконано фінальну вичитку звіту.2 ЗАВДАННЯ
+     Ознайомитися з процесом розробки  бізнес логіки та функцій адміністрування серверної частини програмної системи. Отримати практичні навички реалізації бізнес логіки, функцій адміністрування, створення UML-діаграм діяльності та взаємодії, а також перевірки (тестування) роботи серверної частини.
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+     У ході лабораторної роботи розроблено бізнес-логіку та функції адміністрування серверної частини програмної системи обліку та контролю готовності реабілітаційного обладнання (Rehabilitation Equipment API), що розширює реляційну базу даних PostgreSQL і прикладний програмний інтерфейс REST, спроєктовані в лабораторній роботі № 2.
+     Бізнес-логіка охоплює формальну оцінку готовності обладнання за дев’ятьма умовами допуску (HandoverPolicy), ідемпотентний прийом подій і телеметрії від IoT-модулів та мобільної BLE-діагностики (EventService, Receipts), детермінований темпоральний перерахунок історичних рішень (ReplayService, ReadinessFactsRepository), керування бронюваннями з захистом від перетинів і застарілих оновлень, автоматизований цикл регламентних оглядів і порогів мінімального заряду (SchedulingService), а також фіксацію дефектів і кінцевий автомат ревізій заявок на ремонт (MaintenanceService). Функції адміністрування забезпечують ініціалізацію першого адміністратора та керування рольовим доступом RBAC (BootstrapAdmin, AccessService), облік обладнання, NFC-бейджів, IoT-модулів, темпоральних прив’язок і ротацію ключів пристроїв (InventoryService), контрольоване виправлення історичних записів із незмінним журналом аудиту (CorrectionService), захист сесій і секретів (SessionService, SecurityConfig) та моніторинг стану й метрик системи (Spring Boot Actuator, Micrometer).
+     Відеозапис перевірки роботи серверної частини наведено в додатку А, посилання на GitHub-репозиторій – у додатку Б, графічні матеріали (UML-діаграму діяльності та UML-діаграми послідовності процесів бізнес-логіки й адміністрування) – у додатку В, а основні фрагменти програмного коду – у додатку Г.
+     3.1 Архітектура бізнес-логіки та інженерні рішення
+     Бізнес-логіку та адміністративні операції реалізовано у структурі модульного моноліту на платформі Java 25 із фреймворком Spring Boot 4.2.0 та СУБД PostgreSQL 17 (із розширенням btree_gist). Архітектура зберігає CQRS-подібне розділення потоків запису й читання: командні контролери (*Controller) виконують сувору десеріалізацію JSON (параметр fail-on-unknown-properties: true) і декларативну валідацію DTO (jakarta.validation), делегуючи мутації транзакційним сервісам (@Transactional), тоді як контролери читання (*ReadController) виконують посторінкові вибірки через уніфікований ReadService і декларативний перелік SQL-проєкцій Resource у транзакціях із рівнем ізоляції REPEATABLE READ. Розподіл відповідальності між модулями наведено в табл. 3.1.
+     Таблиця 3.1 – Розподіл бізнес-логіки та функцій адміністрування за модулями
+
+МодульКлючові класиПризначення в бізнес-логіці та адмініструванніeventsHandoverPolicy, EventService, ReplayService, ReadinessFactsRepository, EventStreamRepositoryОцінка готовності обладнання, ідемпотентний прийом подій і телеметрії, детермінований перерахунок рішень, ребіндинг прив’язок, інтервали користуванняschedulingSchedulingService, SchedulingControllerБронювання обладнання з перевіркою ETag і GiST, первинне введення в експлуатацію, цикл регламентних оглядів, часові пороги заряду
+     Продовження таблиці 3.1
+maintenanceMaintenanceService, CorrectionService, CorrectionTargetІдемпотентна фіксація дефектів і ключів фото, кінцевий автомат заявок на ремонт, адміністративні виправлення 13 типів історичних записів і аудитinventoryInventoryService, InventoryControllerОблік обладнання, NFC-бейджів, IoT-модулів, темпоральних прив’язок, атомарна ротація ключів X-Device-Key, м’яке списанняaccessAccessService, SessionService, BootstrapAdmin, SecurityConfig, SecretsІніціалізація адміністратора, керування працівниками, ролями й дозволами RBAC, двоканальна автентифікація, ротація токенів, rate limitingsharedLocks, Receipts, Preconditions, People, Problems, ReadService, RequestCorrelationFilterДворівневі блокування БД, квитанції ідемпотентності SHA-256, перевірка If-Match, авторизація прав і власності, помилки RFC 9457, X-Request-Id     
+     Під час проєктування бізнес-логіки ухвалено три принципові інженерні рішення, які спрощують експлуатацію системи без втрати надійності:
+     – відмова від зовнішнього брокера повідомлень і окремого кеш-сервера (на кшталт Redis) на користь ACID-механізмів PostgreSQL: ідемпотентність подань фіксується в ingestion_receipts, заборона перетинів інтервалів – в обмеженнях EXCLUDE USING gist, лімітування спроб входу – через атомарний UPSERT в auth_rate_limits, а історія версій – через тригери в scheduling_history і дописувані таблиці event_decisions, repair_changes та history_corrections;
+     – дворівнева транзакційна синхронізація (клас Locks): звичайні операції й прийом подій захоплюють розділюваний адвайзерний замок pg_advisory_xact_lock_shared(7824351201) та рядковий SELECT … FOR UPDATE на обладнанні чи модулі, тоді як зміни прив’язок, деактивації й виправлення історії беруть ексклюзивний замок pg_advisory_xact_lock(7824351201), що унеможливлює гонки між прийомом подій і ретроспективним перерахунком;
+     – відокремлення генерації тексту чернетки заявки через велику мовну модель (LLM) у зовнішній (upstream) робочий процес: сервер приймає згенерований текст generatedText у POST /api/v1/repair-requests, фіксує його незмінним і контролює всі подальші редагування та погодження власним кінцевим автоматом, тому критичні транзакції БД не залежать від затримок чи доступності зовнішніх сервісів LLM.
+     3.2 Математична модель оцінки готовності та політика видачі обладнання
+     Загальний життєвий цикл перевірки готовності, видачі, повернення та обслуговування обладнання відображено на UML-діаграмі діяльності (рис. В.1, додаток В). Серверна частина не покладається на ручні прапорці «доступно/зайнято»: готовність одиниці обладнання i для працівника s у довільний момент часу t (UTC з точністю до мікросекунд) обчислюється детерміновано за історичним станом потоку подій та фактами планування.
+     Стан потоку подій на момент t задається парою S(i, t) = (H(i, t), C(i, t)), де H(i, t) ∈ N ∪ {∅} – ідентифікатор поточного утримувача за останньою прийнятою подією видачі або повернення (checkout, return_to_stock), а C(i, t) = (t_tel, p) або ∅ – остання прийнята апаратна телеметрія заряду (telemetry; вимірювання сервісної ble_diagnostic свідомо виключаються з оцінки допуску). Вектор історичних фактів на момент t відновлюється єдиним SQL-запитом ReadinessFactsRepository.at() з таблиць scheduling_history (через DISTINCT ON), charge_thresholds і checkout_policies:
+F(i, s, t) = (A_item, A_staff, R_other, K_comm, t_due, m, Δ_max),
+де A_item – активність обладнання (created_at ≤ t ∧ (retired_at = ∅ ∨ retired_at > t)); A_staff – активність працівника (created_at ≤ t ∧ (deactivated_at = ∅ ∨ deactivated_at > t)); R_other – існування нескасованого до моменту t бронювання іншого працівника (staff ≠ s), для якого t ∈ [starts_at, ends_at); K_comm – ознака введення в експлуатацію (існує огляд із completed_at ≤ t); t_due – найближчий строк відкритого на момент t огляду; m ∈ [0; 100] – чинний поріг мінімального заряду для найбільшого effective_from ≤ t; Δ_max – допустимий вік телеметрії з checkout_policies (за замовчуванням 24 год).
+     Функція HandoverPolicy.readiness() (лістинг Г.1) обчислює впорядкований перелік причин блокування G(i, s, t). Обладнання придатне до видачі тоді й лише тоді, коли G(i, s, t) = ∅, тобто виконується кон’юнкція дев’яти предикатів:
+Eligible(i, s, t) ⇔ A_item ∧ A_staff ∧ (H = ∅) ∧ ¬R_other ∧ K_comm
+∧ (t < t_due) ∧ (m ≠ ∅) ∧ (C ≠ ∅) ∧ (t − t_tel ≤ Δ_max) ∧ (p ≥ m).
+     Реалізація суворо фіксує граничні умови: огляд вважається простроченим уже при t = t_due (умова !at.isBefore(dueAt)), телеметрія залишається свіжою на точній межі t − t_tel = Δ_max і відхиляється при перевищенні навіть на 1 нс, а рівень заряду допускається при p = m і блокується при p = m − 1. У методі HandoverPolicy.decide() для повернення return_to_stock перевіряється лише збіг власника бейджа з поточним утримувачем (owner = holder), тому прострочений огляд або низький заряд ніколи не заважають повернути обладнання на склад. Повний перелік правил і кодів відхилень наведено в табл. 3.2.
+Таблиця 3.2 – Правила та коди відхилень політики готовності й обробки подій
+
+№Код відхиленняУмова спрацюванняТип події / перевірки1unmatched_badgeNFC-бейдж не прив’язаний до жодного працівника на момент tcheckout, return_to_stock2wrong_holderПовернення ініційоване не поточним утримувачем (owner ≠ H)return_to_stock3badge_retiredNFC-бейдж виведено з експлуатації на момент tcheckout4item_retiredОбладнання не створене або списане (¬A_item)checkout, readiness5staff_inactiveПрацівника деактивовано на момент t (¬A_staff)checkout, readiness6already_checked_outОбладнання вже перебуває в користуванні (H ≠ ∅)checkout, readiness
+     Продовження таблиці 3.2
+7reserved_for_otherІснує активне бронювання іншого працівника на момент tcheckout, readiness8inspection_requiredПервинний огляд не завершено або відсутній відкритий оглядcheckout, readiness9inspection_overdueНастав або минув строк чергового огляду (t ≥ t_due)checkout, readiness10charge_threshold_missingНе задано поріг мінімального заряду на момент t (m = ∅)checkout, readiness11telemetry_missingВідсутня прийнята апаратна телеметрія до моменту t (C = ∅)checkout, readiness12telemetry_staleВік останньої телеметрії перевищує ліміт (t − t_tel > Δ_max)checkout, readiness13charge_below_minimumЗаряд акумулятора нижчий за чинний поріг (p < m)checkout, readiness14measurement_missingПодія telemetry або ble_diagnostic не має запису вимірюванняtelemetry, ble_diagnostic     
+     3.3 Ідемпотентний прийом подій, перерахунок рішень та інтервали користування
+     Послідовність взаємодії IoT-модуля з серверною частиною під час доставки подій і телеметрії показано на UML-діаграмі послідовності (рис. В.2, додаток В). Метод PUT /api/v1/equipment-events/{eventId} приймає поліморфне тіло EventSubmit чотирьох різновидів: передавання Handover (checkout, return_to_stock), спостереження Observation (dock_arrival, dock_departure, charging_started, unauthorized_movement), апаратну телеметрію Telemetry (telemetry) і мобільну діагностику Diagnostic (ble_diagnostic). Апаратні події приймаються лише за ключем пристрою X-Device-Key, а ble_diagnostic – за Bearer-токеном працівника з правом maintenance.report.
+     Оскільки IoT-модулі можуть буферизувати події за відсутності мережі й надсилати їх повторно або з порушенням хронологічного порядку, у системі реалізовано три рівні захисту:
+     – ідемпотентність за клієнтським UUID (клас Receipts): під час резервування пари (kind, id) в ingestion_receipts зберігається джерело (module:<id> або staff:<id>) та SHA-256 дайджест тіла запиту. Ідентичний повтор повертає 200 OK із збереженим ресурсом, змінене тіло або чуже джерело – 409 identifier_reused, а повторна доставка адміністративно видаленого UUID (deleted = true) – 410 deleted_submission;
+     – контроль годинника та темпоральне зв’язування (EventService.submit()): час події occurredAt не може випереджати серверний час більше ніж на DEVICE_MAX_FUTURE_SKEW (за замовчуванням 2 хв, інакше 400). Актуальні на момент occurredAt прив’язки IoT-модуля та NFC-бейджа визначаються через оператор входження PostgreSQL @> у напіввідкритий інтервал tstzrange(assigned_at, unassigned_at, '[)'); за відсутності прив’язки модуля запит відхиляється кодом 409 module_assignment_missing, а невідомий бейдж фіксується в unmatched_badge_uid;
+     – детермінований перерахунок рішень (ReplayService.evaluate(), лістинг Г.2): якщо телеметрія з ранішим occurredAt надійшла після спроби видачі, або змінилися поріг заряду, огляд, бронювання чи прив’язки, сервіс блокує equipment_items (FOR UPDATE), відновлює початковий стан (H, C) до точки перерахунку, читає впорядкований потік подій за ключем (occurred_at, received_at, id) і за зміни підсумку дописує нову редакцію рішення в event_decisions без перезапису попередніх версій.
+     Ключовий фрагмент логіки перевірки готовності з класу HandoverPolicy наведено нижче:
+22  public static List<String> readiness(
+23          Facts f, Instant at, Long holder, Charge charge) {
+24      var reasons = new ArrayList<String>();
+25      if (!f.itemActive()) reasons.add("item_retired");
+26      if (!f.staffActive()) reasons.add("staff_inactive");
+27      if (holder != null) reasons.add("already_checked_out");
+28      if (f.reservedForOther()) reasons.add("reserved_for_other");
+29      if (!f.commissioned() || f.dueAt() == null)
+30          reasons.add("inspection_required");
+31      else if (!at.isBefore(f.dueAt()))
+32          reasons.add("inspection_overdue");
+33      if (f.minimum() == null) reasons.add("charge_threshold_missing");
+34      if (charge == null) reasons.add("telemetry_missing");
+35      else if (charge.at().isBefore(at.minus(f.maximumAge())))
+36          reasons.add("telemetry_stale");
+37      else if (f.minimum() != null && charge.percent() < f.minimum())
+38          reasons.add("charge_below_minimum");
+39      return List.copyOf(reasons);
+40  }
+     На основі прийнятих подій видачі та повернення SQL-представлення equipment_usage_intervals динамічно формує інтервали користування: LATERAL-підзапит відбирає лише події з останнім рішенням accepted, а віконна функція LEAD(...) OVER (PARTITION BY equipment_item_id ORDER BY occurred_at, received_at, id) зв’язує кожен checkout із наступним return_to_stock того самого працівника. Оцінка готовності в реальному часі або на довільну історичну точку доступна через GET /api/v1/equipment-items/{id}/readiness?at=… у транзакції REPEATABLE READ.
+     3.4 Бізнес-логіка планування: бронювання, огляди та пороги заряду
+     Сценарій бронювання обладнання лікарем відображено на UML-діаграмі послідовності (рис. В.4, додаток В). Сервіс SchedulingService (лістинг Г.3) інкапсулює три пов’язані підпроцеси, кожен із яких гарантує узгодженість із потоком експлуатаційних подій:
+     – життєвий цикл бронювань (POST/PUT/DELETE /api/v1/reservations): перевіряється коректність інтервалу endsAt > startsAt і активність обладнання (409 item_retired), захоплюється блокування equipment_items (FOR UPDATE), а відсутність накладань контролюється обмеженням PostgreSQL reservations_no_active_overlap (EXCLUDE USING gist за tstzrange(starts_at, ends_at, '[)') WHERE cancelled_at IS NULL). Напіввідкритий інтервал дозволяє суміжні бронювання без прогалин і відхиляє перетини кодом 409 reservation_overlap. Перенесення та скасування захищені перевіркою власності (actor.own) і оптимістичною версією If-Match (428 precondition_required, 412 stale_version); скасування виставляє cancelled_at, миттєво звільняючи слот, а тригер reservation_history зберігає кожну версію в scheduling_history для точного історичного replay;
+     – автоматизований цикл регламентних оглядів: реєстрація одиниці обладнання в InventoryService.equipment() в одній транзакції викликає SchedulingService.commission(), створюючи первинний відкритий огляд (dueAt = now), що блокує видачу до введення в експлуатацію. Завершення огляду (PUT /api/v1/inspections/{id}/completion, право maintenance.manage) є ідемпотентним: в одній транзакції задається ефективна мітка rehab.schedule_effective_at, фіксуються completedAt і completedByStaff, виконується em.flush() для звільнення часткового індексу inspections_one_pending_per_item, автоматично створюється наступний огляд на now + inspectionIntervalDays і запускається replay;
+     – часові пороги мінімального заряду (POST /api/v1/equipment-items/{id}/charge-thresholds): нові значення minimumPercent ∈ [0; 100] із датою набрання чинності effectiveFrom зберігаються зі складеним ключем (equipment_item_id, effective_from) та ініціюють перерахунок подій обладнання починаючи з effectiveFrom.
+     3.5 Бізнес-логіка обслуговування: дефекти та життєвий цикл заявок на ремонт
+     Процеси фіксації несправності, формування чернетки ремонтної заявки та її подальшого виконання й закриття показано на UML-діаграмах послідовності реєстрації дефекту та генерації чернетки заявки через LLM (рис. В.3, додаток В) і закриття заявки на ремонт майстром (рис. В.5, додаток В).
+     Повідомлення про дефект реєструється ідемпотентно через PUT /api/v1/defect-reports/{reportId} (право maintenance.report) із перевіркою клієнтського UUID у Receipts. Уточнення опису (PATCH) та прикріплення фотографій (POST /defect-reports/{id}/photos) доступні автору дефекту або користувачу з правом records.all. Замість зберігання бінарних файлів у PostgreSQL таблиця defect_photos фіксує лише унікальний ключ object_key приватного сховища та інкрементує version батьківського дефекту для коректної інвалідації ETag.
+     Заявка на ремонт створюється запитом POST /api/v1/repair-requests (право maintenance.manage), який приймає generatedText, підготовлений на етапі генерації чернетки через LLM, і фіксує його в repair_requests. Сервіс MaintenanceService.repair() (лістинг Г.4) забезпечує інваріант єдиної активної спроби: створити нову заявку для дефекту можна лише за відсутності попередніх або після відхилення (rejected) останньої заявки (інакше 409 repair_attempt_exists). Поточний статус і текст заявки не дублюються в таблиці repair_requests, а виводяться з дописуваної історії ревізій repair_changes.
+     Переходи статусів і редагування чернетки виконуються виключно через POST /api/v1/repair-requests/{id}/changes з обов’язковим заголовком If-Match і атомарним інкрементом revision_sequence. Обмеження CHECK repair_single_change і метод MaintenanceService.transition() гарантують, що одна ревізія змінює рівно одне поле (або newDraftText, або newStatus), і нав’язують строгий кінцевий автомат:
+     – початковий стан draft: дозволено редагувати текст чернетки (maintenance.manage) або перевести заявку у стан approved чи rejected, що вимагає додаткового права repair.approve (адміністратор закладу);
+     – стан approved: дозволено єдиний перехід approved → in_repair (майстер із правом maintenance.manage);
+     – стан in_repair: дозволено єдиний перехід in_repair → closed (закриття ремонту майстром);
+     – стани rejected і closed є термінальними; будь-які інші переходи або спроби повернути заявку в draft відхиляються з кодом 409 repair_transition_invalid.
+     3.6 Функції адміністрування серверної частини
+     Адміністративні функції зосереджено в ролі facility_admin, яка володіє повним набором із 10 дозволів RBAC. Основні сценарії адміністрування інвентарю та ідентифікаторів показано на UML-діаграмах послідовності реєстрації обладнання та прив’язки IoT-модуля (рис. В.6, додаток В) і прив’язки NFC-бейджа працівника (рис. В.7, додаток В). Зведений перелік реалізованих функцій адміністрування наведено в табл. 3.3.
+     Таблиця 3.3 – Функції адміністрування серверної частини
+Функція адмініструванняПраво доступуКомпонентиКлючові механізми та гарантіїІніціалізація та керування RBACaccess.manageBootstrapAdmin, AccessServiceІдемпотентний bootstrap адміністратора (advisory lock 7824351202); CRUD працівників, ролей і дозволів; заборона видалення активних грантів (409 grant_in_use); деактивація з replayForStaff і відкликанням сесійОблік обладнання, бейджів і IoT-модулівinventory.manageInventoryServiceТранзакційна реєстрація обладнання з первинним оглядом; зберігання UID у bytea; м’яке списання (retired_at) з перерахунком подій і відкликанням ключа модуляТемпоральні прив’язки модулів і бейджівinventory.manageInventoryService, ReplayServiceНапіввідкриті інтервали з EXCLUDE USING gist; ексклюзивний топологічний замок; автоматичний rebind подій із забороною втрати прив’язки (409 module_assignment_missing)
+
+     Продовження табл. 3.3
+Керування ключами IoT-модулівinventory.manageInventoryService, Secrets256-бітні секрети (одноразова видача, у БД лише SHA-256); атомарна ротація за expectedActiveId під частковим індексом iot_module_credentials_one_activeВиправлення історії та аудитhistory.correctCorrectionService, CorrectionTargetЗаміна/видалення 13 типів ресурсів за URI і targetVersion; JSONB-знімки before/after без key_digest; перевірка похідних інваріантів; тригер заборони змін history_correctionsМоніторинг і діагностикавідкрито / access.manageActuator, Micrometer, RequestCorrelationFilterПроби liveness і readiness (із БД); 4 кастомні метрики rehab.*; наскрізний заголовок X-Request-Id у відповідях і SLF4J MDC     Особливе значення для цілісності експлуатаційних даних має механізм контрольованого адміністративного виправлення історії (POST /api/v1/admin/corrections, лістинг Г.5). Замість прямих SQL-виправлень у базі даних адміністратор із правом history.correct подає структурований запит із targetUri (підтримується 13 історичних ресурсів у переліку CorrectionTarget), поточною версією targetVersion, дією (replace або delete), обов’язковою причиною reason та даними заміни. Під ексклюзивним топологічним замком сервіс фіксує повний JSONB-знімок before_value (включно з рішеннями, вимірюваннями та історією scheduling_history, видаляючи поле key_digest), перевіряє версію (409 stale_target), встановлює сесійну змінну rehab.correction = 'on' і виконує зміну або видалення. У разі видалення події чи дефекту в ingestion_receipts виставляється deleted = true, що блокує повторне створення запису офлайн-пристроєм (410 deleted_submission).
+     Після модифікації метод CorrectionService.maintainDerived() автоматично відновлює всі похідні інваріанти: виконує rebind для прив’язок, verifyRepairs() для цілісності ланцюга переходів заявок на ремонт і replay() для ураженого обладнання. Якщо адміністратор намагається перевизначити рішення на accepted для події, що суперечить правилам HandoverPolicy, транзакція відкочується з кодом 409 decision_conflicts_with_policy. Результат записується до таблиці history_corrections, яку захищено тригером PostgreSQL correction_history_immutable (будь-які UPDATE, DELETE або TRUNCATE викликають SQLSTATE 55000) та обмеженням прав runtime-ролі бази даних.
+     3.7 Безпека, захист даних та робота з часом і локалізацією
+     Безпека серверної частини побудована за принципом глибоко ешелонованого захисту на рівнях HTTP-конвеєра, бізнес-сервісів і СУБД:
+     – ізольована двоканальна автентифікація без стану (SecurityConfig): працівники передають Bearer-токен у заголовку Authorization, IoT-модулі – ключ у заголовку X-Device-Key; одночасна передача обох заголовків відхиляється з кодом 401. Авторизація виконується явно в кожному сервісі через People.require(<permission>) і перевірку власності actor.own();
+     – захист паролів, токенів і сесій (SessionService, Secrets, лістинг Г.6): паролі довжиною не менше 12 символів хешуються алгоритмом PBKDF2 (Pbkdf2PasswordEncoder v5.8), при вході з невідомим логіном виконується перевірка проти фіктивного хешу dummyHash для усунення витоку за часом. Токени й ключі генеруються через SecureRandom (256 біт, Base64URL) і зберігаються в БД лише як двійкові SHA-256 дайджести (bytea). Access-токен діє 15 хв, refresh-токен – 30 діб із ротацією під FOR UPDATE OF s, t: повторне використання вже ротованого refresh-токена негайно відкликає всю сім’ю сесії (auth_sessions.revoked_at). Спроби входу й оновлення обмежені лімітом 30 запитів/хв на IP (429 rate_limited із Retry-After: 60), а зміна пароля чи деактивація облікового запису миттєво відкликає всі активні сесії працівника;
+     – мінімізація привілеїв та захист від витоку технічних даних: у промисловому розгортанні міграції Flyway виконуються окремим власником DB_MIGRATION_USER, тоді як застосунок працює під обмеженою роллю rehab_app (без DDL-прав, лише SELECT на checkout_policies і equipment_usage_intervals, лише SELECT/INSERT на history_corrections). Стовпці password_hash і key_digest виключені з усіх SQL-проєкцій та аудит-знімків, а помилки цілісності СУБД транслюються класом Problems у стандартний формат RFC 9457 (application/problem+json) без розкриття внутрішньої структури SQL.
+     Усі часові мітки зберігаються в UTC (PostgreSQL TIMESTAMPTZ), приводяться до точності мікросекунд (Times.micro) для повного збігу між JVM і СУБД та обмінюються через API у форматі ISO 8601. Для підтримки локалізації довідники ролей і дозволів містять україномовні найменування (name_uk), а всі відмови політики видачі та помилки API повертають стабільні машиночитані коди (rejectionCode, code), що дозволяє клієнтським застосункам відображати повідомлення обраною мовою користувача без прив’язки до англомовного тексту detail.
+     3.8 Перевірка бізнес-логіки та функцій адміністрування
+     Працездатність розробленої бізнес-логіки та функцій адміністрування перевірено на двох рівнях. Перший рівень – автоматизований набір перевірок (команда ./mvnw verify) на ізольованому екземплярі PostgreSQL 17 (Testcontainers), що містить 6 тестових класів (18 тестів, усі пройдено без помилок):
+     – DomainUnitTests (7 тестів) – перевірка граничних умов HandoverPolicy (точний поріг 45% проти 44%, вік телеметрії 24 год проти 24 год + 1 нс, межа t = dueAt, повернення утримувачем і стороннім працівником), мапінг вимірювань MeasurementMapper, захисне копіювання BadgeUid і матриця переходів MaintenanceService.transition();
+     – WorkflowApiTests (6 наскрізних інтеграційних тестів) – перевірка запізнілої телеметрії й перерахунку рішень, адміністративного перевизначення рішення та вимірювання, видалення з аудитом і кодом 410 на повтор, ізоляції заряду ble_diagnostic, конкурентних бронювань та ідемпотентного завершення огляду через віртуальні потоки (CountDownLatch), ротації й відкликання ключів IoT-модуля, контролю clockSkew, життєвого циклу ремонту, виявлення повторного використання refresh-токена та відхилення невідомих JSON-полів;
+     – RepositoryTests (2 тести), FlywayUpgradeTests (1 тест оновлення наповненої V1 до V2), OpenApiContractTests (1 тест експорту й валідації JSON-схем усіх 90 бізнес-операцій) та RehabEquipmentApplicationTests (1 тест запуску контексту і hibernate.ddl-auto: validate).
+     Другий рівень – функціональний прогін колекції Insomnia (docs/rehab-insomnia-collection.json) зі 123 запитів (90 унікальних бізнес-операцій, сценарії конфліктів 409/412 і 11 службових маршрутів), зафіксований у відеозаписі (додаток А). Результати перевірки ключових сценаріїв бізнес-логіки й адміністрування узагальнено в табл. 3.4.
+     Таблиця 3.4 – Результати перевірки бізнес-логіки та функцій адміністрування
+№Сценарій перевіркиОчікуваний результатОтримано1Видача: заряд 45%, вік телеметрії 24 годeligible = true, reasons = []відповідає2Видача: заряд 44% або вік телеметрії > 24 годcharge_below_minimum / telemetry_staleвідповідає3Видача без телеметрії, потім пізня телеметрія201 (rejected) → 201 (replay → accepted)відповідає4Діагностика ble_diagnostic (99%) без телеметрії201, readiness: telemetry_missingвідповідає5Повтор UUID події (ідентичне / змінене тіло)200 / 409 identifier_reused200 / 4096Подія з occurredAt > now + 2 хв (clockSkew)400 invalid_request400
+     Продовження табл. 3.4
+7Подія модуля поза інтервалом прив’язки409 module_assignment_missing4098Повернення утримувачем і usage-interval201, інтервал закрито (returnedAt)відповідає9Два паралельні бронювання слота (virtual threads)один 201 і один 409 reservation_overlap201 / 40910Видача в момент історичного чужого бронювання201, reserved_for_otherвідповідає11Конкурентне завершення огляду двома потоками200, 200 (ідемпотентно), 1 оглядвідповідає12Некоректний перехід approved → closed409 repair_transition_invalid40913Цикл draft → approved → in_repair → closed201 на ревізії, статус closedвідповідає14Адмін-зміна заряду (45% → 44%) через corrections201, аудит, replay → rejectedвідповідає15Адмін-видалення події та повторна доставка201 → 410 deleted_submission201 / 41016Ротація ключа IoT-модуля без та з expectedActiveId409 / 201, старий ключ → 401409/201/40117Повтор ротованого refresh-токена401 і відкликання всієї сесії40118Доступ лікаря до /staff-accounts; зайве поле403 forbidden / 400 invalid_request403 / 400     Отримані результати підтверджують, що бізнес-логіка коректно й детерміновано оцінює готовність обладнання, стійко обробляє офлайн-повтори й запізнілу телеметрію, запобігає конкурентним аномаліям у бронюваннях і оглядах, дотримується переходів заявок на ремонт, а функції адміністрування забезпечують контроль доступу, цілісність прив’язок і незмінність аудиту виправлень.
+4 ВИСНОВКИ
+     У ході виконання лабораторної роботи розроблено та верифіковано бізнес-логіку й функції адміністрування серверної частини системи обліку та контролю готовності реабілітаційного обладнання (Java 25, Spring Boot 4.2, PostgreSQL 17). Реалізовано формальну модель оцінки готовності (HandoverPolicy) із дев’ятьма умовами допуску й контролем меж заряду, віку телеметрії та строків оглядів, ідемпотентний прийом подій і BLE-діагностики за UUID із SHA-256 квитанціями (Receipts), детермінований перерахунок рішень при запізнілій телеметрії (ReplayService, ReadinessFactsRepository) та обчислення інтервалів користування. Забезпечено захист бронювань через GiST і ETag/If-Match, автоматичний цикл оглядів і кінцевий автомат ревізій заявок на ремонт (MaintenanceService).
+     Створено повний набір функцій адміністрування та безпеки: ідемпотентну ініціалізацію адміністратора (BootstrapAdmin), керування ролями й дозволами RBAC із відкликанням сесій і перерахунком історії при деактивації (AccessService), облік обладнання, NFC-бейджів, IoT-модулів, темпоральних прив’язок із ребіндингом і атомарною ротацією ключів (InventoryService), а також виправлення 13 типів історичних записів із тригерно захищеним аудитом (CorrectionService, history_corrections). Реалізовано двоканальну автентифікацію без стану, PBKDF2-хешування паролів, SHA-256 дайджести токенів, ротацію refresh-токенів із відкликанням сім’ї при повторі, rate limiting, розділення ролей БД, формат RFC 9457 і моніторинг Actuator/Micrometer.
+     Побудовано UML-діаграму діяльності та шість UML-діаграм послідовності (додаток В). Коректність роботи підтверджено 18 автоматизованими тестами PostgreSQL 17 (Testcontainers) та прогоном колекції запитів Insomnia. Отримані результати є основою для інтеграції з IoT-клієнтом у лабораторній роботі № 4.
+5 ВИКОРИСТАНІ ДЖЕРЕЛА
+     1. ДСТУ 3008:2015. Інформація та документація. Звіти у сфері науки і техніки. Структура та правила оформлювання. Київ: ДП «УкрНДНЦ», 2016. 26 с.
+     2. ДСТУ 8302:2015. Інформація та документація. Бібліографічне посилання. Загальні положення та правила складання. Київ: ДП «УкрНДНЦ», 2016. 17 с.
+     3. OMG Unified Modeling Language (OMG UML). Version 2.5.1. Needham: OMG, 2017. 796 p.
+     4. Evans E. Domain-Driven Design. Boston: Addison-Wesley, 2003. 560 p.
+     5. Kleppmann M. Designing Data-Intensive Applications. Sebastopol: O'Reilly Media, 2017. 611 p.
+     6. RFC 9110. HTTP Semantics. URL: https://www.rfc-editor.org/rfc/rfc9110 (дата звернення: 10.12.2026).
+     7. RFC 9457. Problem Details for HTTP APIs. URL: https://www.rfc-editor.org/rfc/rfc9457 (дата звернення: 10.12.2026).
+     8. NIST SP 800-132. Recommendation for Password-Based Key Derivation. Gaithersburg: NIST, 2010. 18 p.
+     9. FIPS PUB 180-4. Secure Hash Standard (SHS). Gaithersburg: NIST, 2015. 36 p.
+     10. Spring Boot Documentation. URL: https://docs.spring.io/spring-boot/ (дата звернення: 10.12.2026).
+     11. Spring Security Documentation. URL: https://docs.spring.io/spring-security/reference/ (дата звернення: 10.12.2026).
+     12. PostgreSQL 17 Documentation. URL: https://www.postgresql.org/docs/17/ (дата звернення: 10.12.2026).
+     13. Micrometer Documentation. URL: https://docs.micrometer.io/micrometer/reference/ (дата звернення: 10.12.2026).
+
+
+ДОДАТОК А
+Відеозапис
+Відеозапис результатів лабораторної роботи: https://youtu.be/o7eMcD9rf84.
+Хронологічний опис відеозапису:
+00:00 – Вступ.
+00:20 – Автентифікація
+01:50 – Алгоритм пріоритетного розрахунку експлуатаційної готовності
+03:20 – Створення бронювання та історичні знімки розкладу в БД
+04:45 – Захист від перетину бронювань на рівні СУБД
+04:50 – Синхронізація IoT-модуля: прив'язка часу та кеш NFC-бейджів
+05:45 – Безконтактна NFC-видача: контроль бронювання та фіксація володіння
+06:50 – Офлайн-пакет подій, впорядкування за часом та ідемпотентна дедуплікація
+08:00 – Контроль регламентних оглядів та автоматичне планування графіка
+09:25 – Фіксація дефекту, анонімізація PII та генерація чернетки ремонту через LLM
+10:40 – Скінченний автомат заявки на ремонт та повернення обладнання в роботу
+12:15 – Аналітичні звіти: використання та злиття перетинних простоїв у PostgreSQL
+13:05 – Адміністрування
+13:10 – Перевірка RBAC-захисту адміністративних ендпоінтів
+14:07 – Управління користувачами, ролями, дозволами та відкликання сесій
+15:35 – Runtime-налаштування системних параметрів та політики свіжості телеметрії
+17:35 – Моніторинг активності системи та операційні метрики
+18:45 – Доступ до логів: незмінний аудит БД, журнал відхилених подій та буфер серверних логів
+20:45 – Адміністративне коригування історії
+22:10 – Висновки
+
+ДОДАТОК Б
+GitHub репозиторій
+Посилання на GitHub: https://github.com/NureBukhantsovDanylo/ark-pzpi-24-3-bukhantsov-danylo
+
+
+ДОДАТОК В
+Графічні матеріали
+
+Рисунок Б.1 – UML-діаграма діяльності процесу обліку експлуатації обладнання
+
+Рисунок Б.2 – Прийом пакету подій і телеметрії від ІоТ-модуля
+
+
+Рисунок Б.3 – Реєстрація дефекту та генерація чернетки заявки через LLM
+
+
+Рисунок Б.4 – Бронювання обладнання лікарем
+
+
+Рисунок Б.5 – Закриття заявки на ремонт майстром
+
+Рисунок Б.6 – Адміністрування: реєстрація обладнання та прив'язка ІоТ-модуля
+
+
+Рисунок Б.7 – Адміністрування: прив'язка NFC-бейджа працівника
+
+
+ДОДАТОК Г
+Програмний код
+     Повний програмний код серверної частини розміщено в репозиторії GitHub: https://github.com/NureBukhantsovDanylo/ark-pzpi-24-3-bukhantsov-danylo. Нижче наведено лише ключові фрагменти, що реалізують основну бізнес-логіку та функції адміністрування.
+     Г.1 Політика готовності та прийняття рішень про видачу обладнання
+     Файл src/main/java/com/nure/rehabequipment/events/service/HandoverPolicy.java:
+ 1  public final class HandoverPolicy {
+ 2      public record Charge(Instant at, int percent) {}
+ 3  
+ 4      public record Facts(
+ 5              boolean itemActive, boolean staffActive,
+ 6              boolean reservedForOther, boolean commissioned,
+ 7              Instant dueAt, Integer minimum, Duration maximumAge) {}
+ 8  
+ 9      public static List<String> readiness(
+10              Facts f, Instant at, Long holder, Charge charge) {
+11          var reasons = new ArrayList<String>();
+12          if (!f.itemActive()) reasons.add("item_retired");
+13          if (!f.staffActive()) reasons.add("staff_inactive");
+14          if (holder != null) reasons.add("already_checked_out");
+15          if (f.reservedForOther()) reasons.add("reserved_for_other");
+16          if (!f.commissioned() || f.dueAt() == null)
+17              reasons.add("inspection_required");
+18          else if (!at.isBefore(f.dueAt()))
+19              reasons.add("inspection_overdue");
+20          if (f.minimum() == null) reasons.add("charge_threshold_missing");
+21          if (charge == null) reasons.add("telemetry_missing");
+22          else if (charge.at().isBefore(at.minus(f.maximumAge())))
+23              reasons.add("telemetry_stale");
+24          else if (f.minimum() != null && charge.percent() < f.minimum())
+25              reasons.add("charge_below_minimum");
+26          return List.copyOf(reasons);
+27      }
+28  
+29      public static String decide(
+30              EquipmentEventType type, Long owner,
+31              boolean badgeActive, Long holder, List<String> gates) {
+32          if (type != EquipmentEventType.checkout
+33                  && type != EquipmentEventType.return_to_stock)
+34              return null;
+35          if (owner == null) return "unmatched_badge";
+36          if (type == EquipmentEventType.return_to_stock)
+37              return owner.equals(holder) ? null : "wrong_holder";
+38          if (!badgeActive) return "badge_retired";
+39          return gates.isEmpty() ? null : gates.getFirst();
+40      }
+41  }
+     Г.2 Детермінований перерахунок рішень і реконструкція історичних фактів
+     Файли src/main/java/com/nure/rehabequipment/events/service/ReplayService.java (evaluate, readiness) та events/repository/ReadinessFactsRepository.java (at):
+ 1  // ReplayService.java: перерахунок потоку подій обладнання від from
+ 2  private void evaluate(long equipment, Instant from) {
+ 3      var initial = from == null
+ 4              ? new EventStreamRepository.State(null, null)
+ 5              : stream.stateAt(equipment, from, false);
+ 6      Long holder = initial.holder();
+ 7      Charge charge = initial.charge();
+ 8      for (var e : stream.since(equipment, from)) {
+ 9          List<String> gates = List.of();
+10          if (e.type() == EquipmentEventType.checkout && e.staff() != null)
+11              gates = HandoverPolicy.readiness(
+12                  facts.at(equipment, e.staff(), e.at()),
+13                  e.at(), holder, charge);
+14          String reason = HandoverPolicy.decide(
+15              e.type(), e.staff(), e.badgeActive(), holder, gates);
+16          if (e.type() == EquipmentEventType.telemetry && e.charge() == null)
+17              reason = "measurement_missing";
+18          if (e.manualRejection() != null) reason = e.manualRejection();
+19          String outcome = reason == null ? "accepted" : "rejected";
+20          if (!outcome.equals(e.outcome())
+21                  || !Objects.equals(reason, e.reason()))
+22              append(e.id(), outcome, reason,
+23                  e.manualRejection() != null
+24                      ? "administrative_rejection" : reason);
+25          if (reason != null) continue;
+26          switch (e.type()) {
+27              case checkout -> holder = e.staff();
+28              case return_to_stock -> holder = null;
+29              case telemetry -> charge = new Charge(e.at(), e.charge());
+30              default -> {}
+31          }
+32      }
+33  }
+34  
+35  @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+36  public ReadinessView readiness(long equipment, Instant at) {
+37      var actor = People.require("inventory.read");
+38      Instant when = at == null
+39              ? Times.micro(clock.instant()) : Times.micro(at);
+40      var state = stream.stateAt(equipment, when, true);
+41      var f = facts.at(equipment, actor.id(), when);
+42      var reasons = HandoverPolicy.readiness(
+43              f, when, state.holder(), state.charge());
+44      return new ReadinessView(equipment, when, reasons.isEmpty(), reasons,
+45          f.minimum(),
+46          state.charge() == null ? null : state.charge().percent(),
+47          state.charge() == null ? null : state.charge().at(),
+48          f.dueAt(), state.holder());
+49  }
+50  
+51  // ReadinessFactsRepository.java: факти готовності на момент :at
+52  db.sql("""
+53      WITH snapshots AS (
+54          SELECT DISTINCT ON (kind, record_id) kind, facts
+55          FROM scheduling_history
+56          WHERE equipment_item_id = :item AND effective_at <= :at
+57          ORDER BY kind, record_id, effective_at DESC, version DESC
+58      ), inspections_at AS (
+59          SELECT (facts->>'completed_at')::timestamptz completed,
+60                 (facts->>'due_at')::timestamptz due
+61          FROM snapshots WHERE kind = 'inspections'
+62      )
+63      SELECT i.created_at <= :at
+64          AND (i.retired_at IS NULL OR i.retired_at > :at),
+65        EXISTS(SELECT 1 FROM staff_accounts s WHERE s.id = :staff
+66          AND s.created_at <= :at
+67          AND (s.deactivated_at IS NULL OR s.deactivated_at > :at)),
+68        EXISTS(SELECT 1 FROM snapshots WHERE kind = 'reservations'
+69          AND (facts->>'staff_account_id')::bigint <> :staff
+70          AND tstzrange((facts->>'starts_at')::timestamptz,
+71                        (facts->>'ends_at')::timestamptz, '[)') @> :at
+72          AND (facts->>'cancelled_at' IS NULL
+73               OR (facts->>'cancelled_at')::timestamptz > :at)),
+74        EXISTS(SELECT 1 FROM inspections_at WHERE completed <= :at),
+75        (SELECT min(due) FROM inspections_at
+76          WHERE completed IS NULL OR completed > :at),
+77        (SELECT minimum_percent FROM charge_thresholds
+78          WHERE equipment_item_id = :item AND effective_from <= :at
+79          ORDER BY effective_from DESC LIMIT 1),
+80        (SELECT extract(epoch FROM telemetry_max_age)::bigint
+81          FROM checkout_policies WHERE effective_from <= :at
+82          ORDER BY effective_from DESC LIMIT 1)
+83      FROM equipment_items i WHERE i.id = :item
+84      """)
+     Г.3 Керування бронюваннями та циклом регламентних оглядів
+     Файл src/main/java/com/nure/rehabequipment/scheduling/service/SchedulingService.java (createReservation, inspection):
+ 1  public long createReservation(ReservationCreate body) {
+ 2      var actor = People.require("booking.manage");
+ 3      period(body.startsAt(), body.endsAt());
+ 4      locks.topology(false);
+ 5      locks.item(body.equipmentItemId());
+ 6      var item = locks.require(EquipmentItem.class, body.equipmentItemId());
+ 7      if (item.getRetiredAt() != null)
+ 8          throw ApiException.conflict(
+ 9              "item_retired", "The equipment has been retired.");
+10      var r = new Reservation();
+11      r.setEquipmentItem(item);
+12      r.setStaffAccount(locks.require(StaffAccount.class, actor.id()));
+13      r.setStartsAt(body.startsAt());
+14      r.setEndsAt(body.endsAt());
+15      em.persist(r);
+16      em.flush(); // перевірка EXCLUDE USING gist і запис scheduling_history
+17      replay.replay(item.getId(), r.getCreatedAt());
+18      return r.getId();
+19  }
+20  
+21  public void inspection(long id, String tag, InspectionDue due) {
+22      var actor = People.require("maintenance.manage");
+23      locks.topology(false);
+24      var i = locks.require(Inspection.class, id);
+25      var item = i.getEquipmentItem();
+26      locks.item(item.getId());
+27      em.refresh(i, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+28      if (due != null) Preconditions.match(tag, i.getVersion());
+29      if (i.getCompletedAt() != null) {
+30          if (due == null) return; // ідемпотентне завершення огляду
+31          throw ApiException.conflict(
+32              "inspection_completed", "The inspection is complete.");
+33      }
+34      var now = Times.micro(clock.instant());
+35      if (due != null) i.setDueAt(due.dueAt());
+36      else {
+37          db.sql("select set_config('rehab.schedule_effective_at',?,true)")
+38              .param(now.toString()).query(String.class).single();
+39          i.setCompletedAt(now);
+40          i.setCompletedByStaff(locks.require(StaffAccount.class, actor.id()));
+41          em.flush(); // звільняє частковий UNIQUE перед наступним оглядом
+42          pending(item,
+43              now.plus(item.getInspectionIntervalDays(), ChronoUnit.DAYS));
+44      }
+45      em.flush();
+46      replay.replay(item.getId(), now);
+47  }
+     Г.4 Кінцевий автомат заявок на ремонт
+     Файл src/main/java/com/nure/rehabequipment/maintenance/service/MaintenanceService.java (repair, transition, change):
+ 1  public long repair(RepairCreate body) {
+ 2      People.require("maintenance.manage");
+ 3      locks.topology(false);
+ 4      var report = locks.edit(DefectReport.class, body.defectReportId());
+ 5      var latest = db.sql(
+ 6          "select id from repair_requests where defect_report_id=? "
+ 7          + "order by created_at desc,id desc limit 1")
+ 8          .param(body.defectReportId()).query(Long.class).optional();
+ 9      if (latest.isPresent() && status(latest.get()) != RepairStatus.rejected)
+10          throw ApiException.conflict("repair_attempt_exists",
+11              "A new attempt is allowed after a rejection.");
+12      var repair = new RepairRequest();
+13      repair.setDefectReport(report);
+14      repair.setGeneratedText(body.generatedText());
+15      em.persist(repair);
+16      return repair.getId();
+17  }
+18  
+19  public static void transition(
+20          RepairStatus from, RepairStatus to, String text) {
+21      if ((to == null) == (text == null))
+22          throw ApiException.bad("Supply exactly one status or draft text.");
+23      if (text != null && text.isBlank())
+24          throw ApiException.bad("Draft text must contain text.");
+25      boolean allowed = text != null
+26              ? from == RepairStatus.draft
+27              : switch (from) {
+28                  case draft -> to == RepairStatus.approved
+29                          || to == RepairStatus.rejected;
+30                  case approved -> to == RepairStatus.in_repair;
+31                  case in_repair -> to == RepairStatus.closed;
+32                  default -> false;
+33              };
+34      if (!allowed) throw ApiException.conflict(
+35          "repair_transition_invalid",
+36          "The requested change is invalid for the current repair status.");
+37  }
+38  
+39  public int change(long id, RepairChangeCreate body, String tag) {
+40      var actor = People.require("maintenance.manage");
+41      locks.topology(false);
+42      var repair = locks.edit(RepairRequest.class, id);
+43      Preconditions.match(tag, repair.getVersion());
+44      if (body.newStatus() == RepairStatus.approved
+45              || body.newStatus() == RepairStatus.rejected)
+46          People.require("repair.approve");
+47      transition(status(id), body.newStatus(), body.newDraftText());
+48      int revision = db.sql(
+49          "update repair_requests set revision_sequence=revision_sequence+1,"
+50          + "updated_at=?,version=version+1 where id=? "
+51          + "returning revision_sequence")
+52          .param(Times.sql(clock.instant())).param(id)
+53          .query(Integer.class).single();
+54      var change = new RepairChange();
+55      change.setId(new RepairChangeId(id, revision));
+56      change.setRepairRequest(repair);
+57      change.setChangedByStaff(locks.require(StaffAccount.class, actor.id()));
+58      change.setNewStatus(body.newStatus());
+59      change.setNewDraftText(body.newDraftText());
+60      em.persist(change);
+61      return revision;
+62  }
+     Г.5 Адміністративне виправлення історії та контроль інваріантів
+     Файл src/main/java/com/nure/rehabequipment/maintenance/service/CorrectionService.java (apply):
+ 1  public long apply(CorrectionCreate request) {
+ 2      var actor = People.require("history.correct");
+ 3      var match = CorrectionTarget.resolve(request.targetUri());
+ 4      var target = match.target();
+ 5      boolean delete = request.action() == CorrectionAction.delete;
+ 6      boolean hasRepl = request.replacement() != null
+ 7              && !request.replacement().isNull();
+ 8      if (delete == hasRepl)
+ 9          throw ApiException.bad(
+10              "Replacement data is required only for a replacement.");
+11      Object input = delete ? null : validated(target, request.replacement());
+12      locks.topology(true); // ексклюзивний замок на виправлення історії
+13      var before = snapshot(match);
+14      if (before.get("version").asLong() != request.targetVersion())
+15          throw ApiException.conflict(
+16              "stale_target", "The historical record has changed.");
+17      var affected = new TreeMap<Long, Instant>();
+18      collectEquipment(target, before, affected);
+19      boolean decisionOverride = input instanceof DecisionReplacement
+20              && effectiveDecision(before);
+21      preserveOriginalReceipt(target, before);
+22      db.sql("select set_config('rehab.correction','on',true)")
+23          .query(String.class).single();
+24      if (delete) remove(match, before);
+25      else if (input instanceof EventSubmit s)
+26          replaceEvent(match, before, s);
+27      else {
+28          var values = columns(input);
+29          if (input instanceof DecisionReplacement && decisionOverride) {
+30              clearEarlierOverride(before);
+31              values.put("override_policy", true);
+32          }
+33          update(match, values);
+34      }
+35      JsonNode after = delete ? null : snapshot(match);
+36      if (after != null) collectEquipment(target, after, affected);
+37      maintainDerived(target, before, after, affected);
+38      if (decisionOverride && input instanceof DecisionReplacement r
+39              && r.outcome() == EventOutcome.accepted
+40              && !latestOutcome(uuid(before, "event_id")).equals("accepted"))
+41          throw ApiException.conflict("decision_conflicts_with_policy",
+42              "The event cannot be accepted under the applicable policy.");
+43      if (!delete) after = snapshot(match);
+44      return db.sql(
+45          "insert into history_corrections(target_type,target_uri,actor_id,"
+46          + "action,reason,before_value,after_value) "
+47          + "values (?,?,?,?,?,?::jsonb,?::jsonb) returning id")
+48          .param(target.name()).param(request.targetUri()).param(actor.id())
+49          .param(request.action().name()).param(request.reason().strip())
+50          .param(before.toString())
+51          .param(after == null ? null : after.toString())
+52          .query(Long.class).single();
+53  }
+     Г.6 Адміністрування доступу, ротації токенів та ключів IoT-модулів
+     Файли access/service/AccessService.java (deactivate), SessionService.java (refresh) та inventory/service/InventoryService.java (issue):
+ 1  // AccessService.java: деактивація, перерахунок подій і відкликання сесій
+ 2  public void deactivate(long id, String tag) {
+ 3      People.require("access.manage");
+ 4      locks.topology(true);
+ 5      var user = locks.edit(StaffAccount.class, id);
+ 6      Preconditions.match(tag, user.getVersion());
+ 7      if (user.getDeactivatedAt() == null) {
+ 8          user.setDeactivatedAt(Times.micro(clock.instant()));
+ 9          em.flush();
+10          replay.replayForStaff(id, user.getDeactivatedAt());
+11      }
+12      sessions.revokeStaff(id);
+13  }
+14  
+15  // SessionService.java: ротація refresh-токена і відкликання сім'ї
+16  @Transactional
+17  public Optional<TokenPair> refresh(Refresh input) {
+18      var key = Secrets.digest(input.refreshToken());
+19      record Token(UUID family, boolean available, boolean used) {}
+20      var token = db.sql(
+21          "select s.id, s.revoked_at is null and a.deactivated_at is null "
+22          + "and t.refresh_until > ? as available, t.used_at is not null "
+23          + "from auth_tokens t join auth_sessions s on s.id=t.session_id "
+24          + "join staff_accounts a on a.id=s.staff_id "
+25          + "where t.refresh_digest=? for update of s,t")
+26          .param(Times.sql(clock.instant())).param(key)
+27          .query((rs, n) -> new Token(rs.getObject(1, UUID.class),
+28              rs.getBoolean(2), rs.getBoolean(3))).optional();
+29      if (token.isEmpty() || !token.get().available()) return Optional.empty();
+30      if (token.get().used()) {
+31          revoke(token.get().family()); // повтор: відкликати всю сім'ю
+32          return Optional.empty();
+33      }
+34      db.sql("update auth_tokens set used_at=? where refresh_digest=?")
+35          .param(Times.sql(clock.instant())).param(key).update();
+36      return Optional.of(issue(token.get().family()));
+37  }
+38  
+39  // InventoryService.java: атомарна видача й ротація ключа X-Device-Key
+40  public IssuedCredential issue(long id, IssueCredential body) {
+41      People.require("inventory.manage");
+42      locks.topology(false);
+43      locks.module(id);
+44      var module = locks.require(IotModule.class, id);
+45      if (module.getRetiredAt() != null)
+46          throw ApiException.conflict(
+47              "module_retired", "The module has been retired.");
+48      var active = credentials.findByIotModuleIdAndRevokedAtIsNull(id);
+49      if (!Objects.equals(active.map(IotModuleCredential::getId).orElse(null),
+50              body.expectedActiveId()))
+51          throw ApiException.conflict("credential_changed",
+52              "Read the current credential before rotating.");
+53      active.ifPresent(c -> c.setRevokedAt(now()));
+54      em.flush(); // звільняє частковий UNIQUE перед вставкою нового ключа
+55      String secret = Secrets.generate();
+56      var c = new IotModuleCredential();
+57      c.setIotModule(module);
+58      c.setKeyDigest(Secrets.digest(secret));
+59      em.persist(c);
+60      return new IssuedCredential(new CredentialView(c.getId(), id,
+61          c.getCreatedAt(), null, c.getVersion()), secret);
+62  }
+     
+26
+
+

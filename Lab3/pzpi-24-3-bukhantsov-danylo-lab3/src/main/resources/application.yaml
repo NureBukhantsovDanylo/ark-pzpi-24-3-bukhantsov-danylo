@@ -1,0 +1,71 @@
+spring:
+  application:
+    name: rehab-equipment
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5433/rehabequipment}
+    username: ${DB_USER:rehab_app}
+    password: ${DB_PASSWORD:}
+  flyway:
+    user: ${DB_MIGRATION_USER:${spring.datasource.username}}
+    password: ${DB_MIGRATION_PASSWORD:${spring.datasource.password}}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 500ms
+      connect-timeout: 500ms
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 26MB
+springdoc:
+  override-with-generic-response: false
+  writer-with-order-by-keys: true
+  api-docs:
+    version: OPENAPI_3_0
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
+rehab:
+  jwt:
+    secret: ${JWT_SECRET:}
+  readiness:
+    poll-ms: 1000
+    cache-enabled: ${READINESS_CACHE_ENABLED:true}
+  inspections:
+    upcoming-days: ${INSPECTION_UPCOMING_DAYS:7}
+  media:
+    root: ${MEDIA_ROOT:var/photos}
+  events:
+    max-future-skew: ${DEVICE_MAX_FUTURE_SKEW:2m}
+  auth:
+    rate-limit-per-minute: ${AUTH_RATE_LIMIT_PER_MINUTE:30}
+  llm:
+    enabled: ${LLM_ENABLED:true}
+    api-key: ${GROQ_API_KEY:}
+    base-url: ${LLM_BASE_URL:https://api.groq.com/openai/v1}
+    model: ${LLM_MODEL:llama-3.3-70b-versatile}
+    connect-timeout: ${LLM_CONNECT_TIMEOUT:3s}
+    timeout: ${LLM_TIMEOUT:10s}
+    max-tokens: ${LLM_MAX_TOKENS:700}
+    temperature: ${LLM_TEMPERATURE:0.2}
+    require-https: ${LLM_REQUIRE_HTTPS:true}
+  bootstrap:
+    username: ${BOOTSTRAP_USERNAME:}
+    password: ${BOOTSTRAP_PASSWORD:}
