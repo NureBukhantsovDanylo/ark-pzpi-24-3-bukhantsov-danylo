@@ -1,0 +1,13 @@
+FROM python:3.13-alpine AS build
+RUN apk add --no-cache g++ && pip install --no-cache-dir platformio==6.2.0
+WORKDIR /app/iot-esp32
+COPY iot-esp32/platformio.ini .
+COPY iot-esp32/src src
+RUN pio run -e native
+
+FROM python:3.13-alpine
+RUN apk add --no-cache libstdc++
+WORKDIR /app
+COPY --from=build /app/iot-esp32/.pio/build/native/program iot-esp32/.pio/build/native/program
+COPY demo/check.py demo/simulator.py demo/
+ENTRYPOINT ["python", "-u", "demo/check.py"]
